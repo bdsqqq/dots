@@ -101,7 +101,30 @@ PanelWindow {
     readonly property bool pouring: poured && torn && revealed
     // niri needs no snapshot, so there is nothing to wait for.
     readonly property bool drawnByNiri: glass.drawnByNiri
-    readonly property bool revealed: drawnByNiri ? visible : snapshot.revealed
+    // if niri stops drawing it, the shell goes on at once, black until its capture
+    // lands: what has been seen doesn't go, with the keys still its own.
+    property bool seenByNiri: false
+    readonly property bool byNiriNow: drawnByNiri && visible
+    onByNiriNowChanged: if (byNiriNow) seenByNiri = true
+    onVisibleChanged: if (!visible) seenByNiri = false
+    readonly property bool revealed: drawnByNiri || seenByNiri ? visible : snapshot.revealed
+    // a frame with some of it was on screen, if only its drop: only then a key may run
+    // anything. what is typed before goes into the field all the same.
+    property bool drawn: false
+    // frames with some so far. the swap that is told of may be of the one before.
+    property int framed: 0
+    onRevealedChanged: if (!revealed) {
+        drawn = false
+        framed = 0
+    }
+    Connections {
+        target: root.revealed && !root.drawn ? stack.Window.window : null
+        function onAfterAnimating(): void { if (root.shownInPlace > 0) root.framed++ }
+        function onFrameSwapped(): void {
+            if (root.framed > 1) root.drawn = true
+            else if (root.framed > 0) target.update()
+        }
+    }
     onPouringChanged: if (poured) morph.to(pouring ? 1 : 0, pouring ? Design.Theme.t.fluidDroplet : null)
     onTornChanged: if (torn) {
         // torn off again before it was a drop again, it doesn't jump there.
@@ -418,7 +441,7 @@ PanelWindow {
 
     function activate(row): void {
         // nothing runs from a panel the user can't see yet, or any more.
-        if (!revealed || !motion.usable) return
+        if (!drawn || !motion.usable) return
         const action = row.action
         if (action.kind === "enter") {
             trail = trail.concat([{ scope: action.scope, title: action.title }])
@@ -636,7 +659,8 @@ PanelWindow {
                 rimQuiet: 0.35 + (rest.rimQuiet - 0.35) * morph.progress,
                 rimDamp: 0.35 + (rest.rimDamp - 0.35) * morph.progress
             }) : rest
-            backdrop: snapshot.texture
+            // one frame, taken with the glass on screen, has that in it.
+            backdrop: root.seenByNiri && !snapshot.live ? null : snapshot.texture
             tint: ({ attached: { top: fade.length }, overscan: fade.from - stack.y - box.y, startVeil: 1, endVeil: fade.end })
             shapes: [{ x: root.card.x - box.x, y: root.card.y - box.y, width: root.card.width, height: root.card.height, metrics: root.corners }]
             pour: root.hang ? { drop: root.hang, x: -stack.x - box.x, y: 0 } : null

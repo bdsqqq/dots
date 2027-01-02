@@ -157,14 +157,21 @@ TestCase {
         button(0.5)
         verify(host.revealed, "waits for no capture")
         const { glass, niri, capture } = pieces()
-        for (let i = 0; i < 80; i++) {
+        // as a frame has it: between two, some has moved on already.
+        let frames = 0
+        const check = () => {
+            frames++
             verify(!capture.mapped, "never captures")
             compare(glass.count, 0, "not drawn here too")
             compare(niri.values.length, 112)
-            fuzzyCompare(niri.values[14], host.contentItem && osd().progress, 1e-6)
+            fuzzyCompare(niri.values[14], osd().progress, 1e-6)
             compare(niri.width, glass.width)
-            wait(4)
         }
+        const window = host.contentItem.Window.window
+        window.frameSwapped.connect(check)
+        wait(400)
+        window.frameSwapped.disconnect(check)
+        verify(frames > 5, frames + " frames")
         fuzzyCompare(osd().progress, 1, 0.01)
         const r = osd().outline.rect
         compare(niri.values.slice(4, 7), [r.width + 36, r.height + 36, 1])

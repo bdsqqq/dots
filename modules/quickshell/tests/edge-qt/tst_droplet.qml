@@ -808,12 +808,18 @@ ShellCase {
                 f.to(640, 110, 4)
                 verify(l.torn && l.pouring, "waits for no capture")
                 f.up()
-                let parting = 0
-                while (l.poured) {
+                // as a frame has it: between two, some has moved on already.
+                let parting = 0, frames = 0
+                const check = () => {
+                    if (!l.poured) return
+                    frames++
                     same("growing")
                     if (l.hang && l.hang.tear > 0) parting++
-                    wait(4)
                 }
+                l.contentItem.Window.window.frameSwapped.connect(check)
+                tryVerify(() => !l.poured)
+                l.contentItem.Window.window.frameSwapped.disconnect(check)
+                verify(frames > 5, frames + " frames")
                 verify(parting > 0)
             } else {
                 ipc("launcher", "open")
@@ -825,6 +831,92 @@ ShellCase {
             compare(niri.values[16 * 4 + 2], 0)
             ipc("launcher", "close")
             gone("closed")
+        } finally {
+            Quickshell.glass = false
+        }
+    }
+    function lens() {
+        const glass = find(launcher().contentItem, i => "byNiri" in i)
+        return { glass: glass, niri: find(glass, i => String(i.source ?? "").endsWith("NiriGlass.qml")).item.glass }
+    }
+    // ── niri stops drawing it: it goes on here at once, seen, and the keys with it.
+    function test_niri_stops_drawing_data() { return [{ tag: "open" }, { tag: "tearing off" }, { tag: "frozen", frozen: true }] }
+    function test_niri_stops_drawing(d) {
+        Quickshell.captures = false
+        Quickshell.glass = true
+        backdrop().live = !d.frozen
+        try {
+            const l = launcher(), glass = lens().glass
+            let f = null
+            if (d.tag === "tearing off") {
+                f = finger(0, 640, 4).to(640, 145, 15)
+                tryVerify(() => l.torn && l.hang === null)
+            } else {
+                ipc("launcher", "open")
+                rest()
+            }
+            const was = morph().position
+            Quickshell.glass = false
+            for (let i = 0; i < 20; i++) {
+                verify(glass.parent.opacity === 1 && glass.count === 1 && glass.opacity > 0.99, "drawn here at once")
+                verify(!l.poured || morph().position >= was - 0.05, "no drop again")
+                wait(8)
+            }
+            backdrop().landed = true
+            wait(20)
+            compare(glass.backdrop === null, d.frozen === true || backdrop().texture === null, "a frozen capture has the glass in it")
+            f?.up()
+            opened("still usable")
+            ipc("launcher", "close")
+            gone("closed")
+        } finally {
+            Quickshell.glass = false
+        }
+    }
+    // ── keys before anything of it was on screen: text is kept, nothing runs.
+    function test_keys_before_it_is_seen_data() { return [{ tag: "niri", glass: true }, { tag: "capture", glass: false }] }
+    function test_keys_before_it_is_seen(d) {
+        Quickshell.captures = true
+        Quickshell.glass = d.glass
+        try {
+            const l = launcher(), field = find(l.contentItem, i => "activateCurrent" in i)
+            ipc("launcher", "open")
+            const enter = l.shown.findIndex(r => r.action.kind === "enter")
+            verify(enter >= 0 && l.shownInPlace === 0)
+            l.currentIndex = enter
+            field.activateCurrent()
+            compare(l.trail.length, 1, "nothing runs unseen")
+            field.insert(0, "wi")
+            compare(l.query, "wi", "but what is typed is kept")
+            tryVerify(() => l.drawn, 500)
+            verify(l.shownInPlace > 0)
+            compare(l.query, "wi")
+            l.query = ""
+            l.currentIndex = l.shown.findIndex(r => r.action.kind === "enter")
+            field.activateCurrent()
+            compare(l.trail.length, 2, "now it does")
+            ipc("launcher", "close")
+            rest()
+        } finally {
+            Quickshell.glass = false
+        }
+    }
+    // ── what niri takes is made once a frame, and not at all for one that takes none.
+    SignalSpy { id: animated; signalName: "afterAnimating" }
+    function test_a_pull_packs_once_a_frame_data() { return [{ tag: "niri", glass: true }, { tag: "without", glass: false }] }
+    function test_a_pull_packs_once_a_frame(d) {
+        Quickshell.glass = d.glass
+        try {
+            const l = launcher(), niri = lens().niri
+            animated.target = l
+            wait(40)
+            animated.clear()
+            const sets = niri.sets
+            finger(0, 640, 4).to(640, 70, 8).up()
+            const made = niri.sets - sets
+            if (d.glass) verify(made > 0 && made <= animated.count, made + " in " + animated.count + " frames")
+            else compare(made, 0)
+            rest()
         } finally {
             Quickshell.glass = false
         }

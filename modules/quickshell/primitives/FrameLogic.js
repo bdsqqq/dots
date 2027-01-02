@@ -268,7 +268,9 @@ function niriLens(g) {
     [s.glareRadius, s.shadow, s.shadowRadius, 0],
     [...g.light, 0, s.shadowOffsetY],
   ];
-  return vectors.reduce ((all, vector) => all.concat(vector), []);
+  const all = [];
+  for (const vector of vectors) for (const value of vector) all.push(value);
+  return all;
 }
 
 /** a contact span along x and its shoulder taper, px. */

@@ -5,4 +5,6 @@ import Quickshell
 Item {
     readonly property bool supported: Quickshell.glass
     property var values: []
+    property int sets: 0
+    onValuesChanged: sets++
 }

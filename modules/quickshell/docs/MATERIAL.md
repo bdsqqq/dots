@@ -58,8 +58,8 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 glass over the desktop can be drawn by niri instead, below the window and in the frame it draws the desktop in: it refracts that frame, not a capture of an earlier one, so it can't trail ([niri-shell-glass.patch](../../niri/niri-shell-glass.patch), asked for by [NiriGlass.qml](../primitives/NiriGlass.qml) through `LiquidGlass.byNiri`). so far the [volume OSD](../overlays/OsdVolume.qml) and the [launcher](../launcher/Launcher.qml) are.
 
 - **one look:** both draw [glass-shape.glsl](../primitives/shaders/glass-shape.glsl) and [glass-shade.glsl](../primitives/shaders/glass-shade.glsl). the niri patch has copies; `build-shaders.ts --check` and [niriglass.test.ts](../primitives/niriglass.test.ts) fail if they differ.
-- **behind it is the desktop** and nothing of the shell, as in a capture. the window's own ink can't be refracted. niri copies the desktop once per frame for all glass, and only when it changes.
-- **without it** (an older niri or quickshell, or a shader that didn't compile) `LiquidGlass` draws on its capture as before. if niri fails later, the glass is black.
+- **behind it is the desktop** and nothing of the shell, as in a capture. the window's own ink can't be refracted. niri copies the desktop once per frame for all glass, and only when it changes. a window that captures leave out (`block-out-from`) shows through it on the screen, where it is visible anyway; screenshots and casts still have it blacked out, under the glass too.
+- **without it** (an older niri or quickshell, or a shader that didn't compile) `LiquidGlass` draws on its capture as before. if niri can't draw it later, the glass is black; if it takes the protocol back, `LiquidGlass` goes on at once.
 - **its cost** on a device, in ms of GPU time per frame, is a line in niri's log, once a second while glass is redrawn. `boxes` are the volume and the launcher's card, `shapes that meet` the launcher's drop until its neck is gone, which needs nearly the whole screen copied. it switches itself off five minutes after the `touch`:
 
 ```sh

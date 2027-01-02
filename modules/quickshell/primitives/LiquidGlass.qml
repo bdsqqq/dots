@@ -47,6 +47,18 @@ ShaderEffect {
     property bool byNiri: false
     readonly property bool drawnByNiri: niri.item?.supported ?? false
 
+    onDrawnByNiriChanged: niri.stale = true
+    onWidthChanged: niri.stale = true
+    onHeightChanged: niri.stale = true
+    onPackedChanged: niri.stale = true
+    onMergeChanged: niri.stale = true
+    onProgressChanged: niri.stale = true
+    onResolvedTintChanged: niri.stale = true
+    onPourDropChanged: niri.stale = true
+    onPourNeckChanged: niri.stale = true
+    onPourFromChanged: niri.stale = true
+    onSpecChanged: niri.stale = true
+
     readonly property real spill: spec.spill
     readonly property var packed: Logic.packShapes(shapes ?? (metrics ? [{
         x: 0,
@@ -120,21 +132,32 @@ ShaderEffect {
         anchors.fill: parent
         active: root.byNiri
         source: active ? Qt.resolvedUrl("NiriGlass.qml") : ""
-        onLoaded: item.values = Qt.binding(() => root.width > 0 && root.height > 0 ? Logic.niriLens({
-            width: root.width,
-            height: root.height,
-            packed: root.packed,
-            merge: root.merge,
-            progress: root.progress,
-            tint: root.resolvedTint,
-            pour: root.pour ? [
-                [root.pourDrop.x, root.pourDrop.y, root.pourDrop.z, root.pourDrop.w],
-                [root.pourNeck.x, root.pourNeck.y, root.pourNeck.z, root.pourNeck.w],
-                [root.pourFrom.x, root.pourFrom.y, root.pourFrom.z]
-            ] : null,
-            spec: root.spec,
-            light: [root.light.x, root.light.y]
-        }) : [])
+        // made once for a frame, when everything is where that frame has it: a step
+        // of a finger moves most of what it is made of, one after the other.
+        property bool stale: true
+        onStaleChanged: if (stale && root.drawnByNiri) root.Window.window?.update()
+        function pack(): void {
+            stale = false
+            item.values = root.width > 0 && root.height > 0 ? Logic.niriLens({
+                width: root.width,
+                height: root.height,
+                packed: root.packed,
+                merge: root.merge,
+                progress: root.progress,
+                tint: root.resolvedTint,
+                pour: root.pour ? [
+                    [root.pourDrop.x, root.pourDrop.y, root.pourDrop.z, root.pourDrop.w],
+                    [root.pourNeck.x, root.pourNeck.y, root.pourNeck.z, root.pourNeck.w],
+                    [root.pourFrom.x, root.pourFrom.y, root.pourFrom.z]
+                ] : null,
+                spec: root.spec,
+                light: [root.light.x, root.light.y]
+            }) : []
+        }
+        Connections {
+            target: root.drawnByNiri ? root.Window.window : null
+            function onAfterAnimating(): void { if (niri.stale) niri.pack() }
+        }
     }
 
     // something to bind the sampler to when there's no snapshot; the shader

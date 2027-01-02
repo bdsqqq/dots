@@ -229,7 +229,9 @@ export function niriLens(g: Lens): number[] {
     [s.glareRadius, s.shadow, s.shadowRadius, 0],
     [...g.light, 0, s.shadowOffsetY],
   ];
-  return vectors.reduce<number[]>((all, vector) => all.concat(vector), []);
+  const all: number[] = [];
+  for (const vector of vectors) for (const value of vector) all.push(value);
+  return all;
 }
 
 /** a contact span along x and its shoulder taper, px. */
