@@ -14,6 +14,7 @@ import type { Message, Usage } from "@earendil-works/pi-ai";
 import {
   getMarkdownTheme,
   type ExtensionAPI,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
@@ -620,7 +621,7 @@ export function getToolDisplayItems(messages: unknown[]): ToolDisplayItem[] {
   });
 }
 
-export function getResultOutput(result: SingleResult): string {
+function getResultOutput(result: SingleResult): string {
   return result.output ?? getFinalOutput(result.messages ?? []);
 }
 
@@ -652,7 +653,7 @@ function trimBlankLines(text: string): string {
   return lines.slice(start, end).join("\n");
 }
 
-export function renderSubAgentFallback(result: any, _theme: any): Component {
+function renderSubAgentFallback(result: any): Component {
   const text =
     trimBlankLines(
       result.content
@@ -787,6 +788,42 @@ export function renderAgentTree(
   });
 }
 
+/** the call row and result body shared by every sub-agent tool. */
+export function subAgentRenderers(options: {
+  label: string;
+  /** name of the argument previewed in the call row. */
+  preview: string;
+  /** preview characters kept before "...". */
+  max: number;
+  showFileCount?: boolean;
+  /** headline above the result; an empty string adds no row. */
+  summarize?: (output: string) => string;
+}): Required<Pick<ToolDefinition, "renderCall" | "renderResult">> {
+  const { label, preview, max, showFileCount, summarize } = options;
+  return {
+    renderCall(args: any, theme) {
+      const value = args[preview] || "...";
+      const shown = value.length > max ? `${value.slice(0, max)}...` : value;
+      let text =
+        theme.fg("toolTitle", theme.bold(`${label} `)) + theme.fg("dim", shown);
+      const files = showFileCount ? args.files?.length : 0;
+      if (files)
+        text += theme.fg("muted", ` (${files} file${files > 1 ? "s" : ""})`);
+      return new Text(text, 0, 0);
+    },
+    renderResult(result, { expanded }, theme) {
+      const details = readSubAgentResult(result.details);
+      if (!details) return renderSubAgentFallback(result);
+      const container = new Container();
+      const summary = summarize?.(getResultOutput(details));
+      if (summary)
+        container.addChild(new Text(theme.fg("accent", summary), 0, 0));
+      renderAgentTree(details, container, expanded, theme);
+      return container;
+    },
+  };
+}
+
 // --- inline tests ---
 
 if (import.meta.vitest) {
@@ -825,15 +862,12 @@ if (import.meta.vitest) {
     });
 
     it("returns detail-less content without a parent frame", () => {
-      const component = renderSubAgentFallback(
-        {
-          content: [
-            { type: "text", text: "first line" },
-            { type: "text", text: "second line" },
-          ],
-        },
-        mockTheme,
-      );
+      const component = renderSubAgentFallback({
+        content: [
+          { type: "text", text: "first line" },
+          { type: "text", text: "second line" },
+        ],
+      });
 
       expect(component.render(40).map((line) => line.trimEnd())).toEqual([
         "first line",

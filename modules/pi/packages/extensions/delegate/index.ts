@@ -21,7 +21,6 @@ import type {
   ExtensionAPI,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   clearConfigCache,
@@ -41,11 +40,9 @@ import {
 import {
   applySessionMeta,
   getFinalOutput,
-  renderAgentTree,
-  renderSubAgentFallback,
-  readSubAgentResult,
   registerSubAgentErrorNormalization,
   subAgentProgress,
+  subAgentRenderers,
   subAgentResult,
   type SingleResult,
 } from "@bds_pi/sub-agent-render";
@@ -254,24 +251,11 @@ export function createDelegateTool(
       return subAgentResult(finalText, singleResult, isError);
     },
 
-    renderCall(args: any, theme: any) {
-      const desc = args.description || "...";
-      const preview = desc.length > 80 ? `${desc.slice(0, 80)}...` : desc;
-      return new Text(
-        theme.fg("toolTitle", theme.bold("Delegate ")) +
-          theme.fg("dim", preview),
-        0,
-        0,
-      );
-    },
-
-    renderResult(result: any, { expanded }: { expanded: boolean }, theme: any) {
-      const details = readSubAgentResult(result.details);
-      if (!details) return renderSubAgentFallback(result, theme);
-      const container = new Container();
-      renderAgentTree(details, container, expanded, theme);
-      return container;
-    },
+    ...subAgentRenderers({
+      label: "Delegate",
+      preview: "description",
+      max: 80,
+    }),
   };
 }
 
