@@ -1880,7 +1880,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,985 @@
+@@ -0,0 +1,999 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -2340,17 +2340,30 @@
 +        return output;
 +    }
 +    // Nothing is looked up for the shadow around a box. Where shapes that meet end isn't as simple.
-+    let glass = plain_box(lens)
-+        .and_then(|[x, y, w, h]| {
-+            let glass = placed(lens, [x - 1., y - 1., w + 2., h + 2.], place);
-+            let glass = glass.to_physical(place.scale).to_i32_up::<i32>();
-+            glass.intersection(geometry)
-+        })
-+        .unwrap_or(geometry);
-+    let reach = (f64::from(reach(lens)) * place.scale).ceil().min(65536.) as i32;
-+    let (from, to) = (glass.loc, glass.loc + glass.size.to_point());
-+    let start = |at: i32| (at - reach).div_euclid(GRID) * GRID;
-+    let end = |at: i32| (at + reach + GRID - 1).div_euclid(GRID) * GRID;
++    let glass = plain_box(lens).map(|[x, y, w, h]| {
++        let glass = placed(lens, [x - 1., y - 1., w + 2., h + 2.], place);
++        glass.to_physical(place.scale).to_i32_up::<i32>()
++    });
++    let seen = glass.and_then(|glass| glass.intersection(geometry));
++    let seen = seen.unwrap_or(geometry);
++
++    let (from_pixel, from_box) = reach(lens);
++    let around = |rect: Rectangle<i32, Physical>, reach: f32| -> Rectangle<i32, Physical> {
++        let reach = (f64::from(reach) * place.scale).ceil().min(65536.) as i32;
++        let (from, to) = (rect.loc, rect.loc + rect.size.to_point());
++        Rectangle::from_extremities(
++            (from.x - reach, from.y - reach),
++            (to.x + reach, to.y + reach),
++        )
++    };
++    let mut all = around(seen, from_pixel);
++    // All of the box, as a pixel that is seen also looks at what a clip hides.
++    if let Some(glass) = glass {
++        all = all.intersection(around(glass, from_box)).unwrap_or(all);
++    }
++    let (from, to) = (all.loc, all.loc + all.size.to_point());
++    let start = |at: i32| at.div_euclid(GRID) * GRID;
++    let end = |at: i32| (at + GRID - 1).div_euclid(GRID) * GRID;
 +    Rectangle::from_extremities((start(from.x), start(from.y)), (end(to.x), end(to.y)))
 +        .intersection(output)
 +        .unwrap_or(geometry)
@@ -2381,30 +2394,31 @@
 +    is_plain.then_some(rect)
 +}
 +
-+/// How far from the glass the shader looks at most, see `shade` in glass-shade.glsl.
-+fn reach(lens: &Lens) -> f32 {
++/// How far the shader looks at most, see `shade` in glass-shade.glsl: from a pixel that it draws, and
++/// from the edge of the whole box, if it is one.
++fn reach(lens: &Lens) -> (f32, f32) {
 +    let (bevel, deepest) = bevel(lens);
 +    let plain = plain_box(lens);
 +
 +    // What is reflected is outward by 1.6 times the depth over the slope, and some of the bevel. A box
-+    // has a slope of 0.7 at its diagonals and 1 elsewhere, and as much of the way is inside it as the
-+    // pixel is deep. Where shapes meet there may be almost none, then the shader takes 0.05.
-+    let way = if plain.is_some() {
-+        1.6 / 0.7 - 1.
-+    } else {
-+        1.6 / 0.05
-+    };
-+    let reflected = deepest * way + bevel * 0.35;
++    // has a slope of 0.7 at its diagonals and 1 elsewhere. Where shapes meet there may be almost none,
++    // then the shader takes 0.05.
++    let slope = if plain.is_some() { 0.7 } else { 0.05 };
++    let reflected = deepest * 1.6 / slope + bevel * 0.35;
 +
-+    // The steepest a ray can be after it, from the normal of an edge that is upright. In a box it goes
-+    // toward the middle, and only past that to the other side.
++    // The steepest a ray can be after it, from the normal of an edge that is upright.
 +    let [_, _, depth, refraction] = lens.0[22];
 +    let ior = lens.0[25][0];
 +    let refracted = (ior * ior - 1.).sqrt() * depth * bevel * refraction;
-+    let refracted = refracted - plain.map_or(0., |rect| shortest(rect) / 2.);
++
++    // As much of the first is inside a box as the pixel is deep. The second goes toward the middle, and
++    // only past that to the other side.
++    let half = plain.map_or(0., |rect| shortest(rect) / 2.);
++    let past_box = (reflected - deepest).max(refracted - half);
 +
 +    // And around that the blur, and the pixels that are mixed.
-+    reflected.max(refracted) + lens.blur() + 3.
++    let more = lens.blur() + 3.;
++    (reflected.max(refracted) + more, past_box + more)
 +}
 +
 +/// Forgets the errors of others, unless there are always more, as without a context.
@@ -2877,7 +2891,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1950 @@
+@@ -0,0 +1,2035 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -4707,6 +4721,91 @@
 +            }
 +            last = Some(has_neck);
 +        }
++    }
++}
++
++/// What is hidden by a clip, or is past the edge of the screen, is still refracted by what is next to it.
++#[test]
++fn egl_shell_glass_that_is_cut_has_all_it_refracts() {
++    for scale in [1., 1.25, 1.5, 1.75, 2.] {
++        let output = format!("scale {scale}");
++        CHANGE_SHADER.set(Some(counting));
++        let mut counted = Scene::new(&output);
++        CHANGE_SHADER.set(None);
++        let mut scene = Scene::new(&output);
++        let card = ([302., 53., 460., 480.], 28.);
++        let pill = ([300., 200., 200., 60.], 30.);
++        for ([x, y, w, h], radius) in [card, pill] {
++            let whole = lens(x, y, [w, h], &[([0., 0., w, h], radius)]);
++            let (right, bottom) = (x + w, y + h);
++            let mut cuts = Vec::new();
++            for deep in [3., 10., 17., 30., w.min(h) / 2., w.min(h) - 10.] {
++                cuts.extend([
++                    (format!("{deep} at its left"), [x, 0., deep, 4000.], 0.),
++                    (
++                        format!("{deep} at its right"),
++                        [right - deep, 0., deep, 4000.],
++                        0.,
++                    ),
++                    (format!("{deep} at its top"), [0., y, 4000., deep], 0.),
++                    (
++                        format!("{deep} at its bottom"),
++                        [0., bottom - deep, 4000., deep],
++                        0.,
++                    ),
++                    (
++                        format!("{deep} on the screen"),
++                        [0., 0., 4000., 4000.],
++                        deep - right,
++                    ),
++                ]);
++            }
++            for (cut, clip, by) in cuts {
++                let what = format!("{output}, {w} wide, {cut}");
++                let lens = with(whole, |lens| {
++                    lens[2] = clip;
++                    lens[0][0] += by;
++                });
++                counted.set(&[lens]);
++                let pixels = counted.fresh();
++                // Nothing else in the scene is as blue.
++                let outside = pixels.data.chunks_exact(4).filter(|p| p[2] == 255).count();
++                assert_eq!(outside, 0, "{what}");
++
++                scene.set(&[lens]);
++                let some = scene.fresh();
++                COPY_ALL.set(true);
++                let all = scene.fresh();
++                COPY_ALL.set(false);
++                assert_rounded(&some, &all, &what);
++            }
++        }
++    }
++}
++
++/// A window that captures leave out is there on the screen, through the glass too. Not in captures.
++#[test]
++fn egl_shell_glass_over_what_captures_leave_out() {
++    let rule = r#"scale 1.5; }; window-rule { block-out-from "screen-capture""#;
++    let mut scene = Scene::new(rule);
++    scene.move_window(290.);
++    scene.set(&[lens(
++        400.,
++        120.,
++        [300., 200.],
++        &[([0., 0., 300., 200.], 28.)],
++    )]);
++    let mut range = |target| {
++        let pixels = scene.fresh_for(target);
++        // Its flat middle.
++        let inside = (225..435).flat_map(|y| (645..1005).map(move |x| (x, y)));
++        let inside = inside.flat_map(|(x, y)| pixels.at(x, y)[..3].to_vec());
++        let (min, max) = inside.fold((255, 0), |(min, max), v| (v.min(min), v.max(max)));
++        max - min
++    };
++    assert!(range(RenderTarget::Output) > 50);
++    for target in [RenderTarget::ScreenCapture, RenderTarget::Screencast] {
++        assert!(range(target) <= 2, "{target:?}");
 +    }
 +}
 +
