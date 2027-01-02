@@ -14,7 +14,7 @@ wraps the text whole so colors and links can span lines.
    argument keeps the title color.
 3. **collapsed output keeps both ends.** 3 wrapped rows of head, 5 of tail,
    `· ··· N more lines` between; ctrl+o shows all. a blank or whitespace-only
-   line is one blank row. covers bash, github, skill,
+   line is one blank row, and CRLF is one line break. covers bash, github, skill,
    `web_search` and `read_web_page`. ([index.ts](index.ts))
 4. **rows never exceed the width**, down to 20 columns.
    ([rule tests](tool-rows.test.ts))

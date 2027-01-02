@@ -79,7 +79,10 @@ export function windowedResult(
       if (width <= 0) return [];
       if (cached?.width === width) return cached.rows;
 
-      const lines = source.split("\n").map(toLine);
+      // a CR left in the line would wrap into a row of its own.
+      const lines = source
+        .split("\n")
+        .map((line) => toLine(line.replace(/\r$/, "")));
       const gutterWidth = lines.reduce(
         (max, { gutter = "" }) => Math.max(max, gutter.length),
         0,

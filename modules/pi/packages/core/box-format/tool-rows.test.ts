@@ -661,39 +661,26 @@ describe("rule 3: collapsed output keeps both ends", () => {
       }
   });
 
-  it("cuts CRLF output at both ends", () => {
+  it("CRLF is one line break", () => {
     for (const on of collapsing)
       for (const count of COUNTS)
-        for (const width of WIDTHS) {
-          const c = toolCase(
-            on,
-            "ok",
-            `${count} CRLF lines`,
-            lines(count).join("\r\n"),
-          );
-          expect(
-            tokensIn(checkWindow(c, width)),
-            `rule 3: ${on.tool.name}, ${c.title}, ${width} columns: lines in order`,
-          ).toEqual(range(count).map(token));
-        }
-  });
-
-  it("web results keep CRLF as one line break", () => {
-    for (const on of web)
-      for (const count of COUNTS)
-        for (const width of WIDTHS) {
-          const input = lines(count);
-          const c = toolCase(
-            on,
-            "ok",
-            `${count} CRLF lines`,
-            input.join("\r\n"),
-          );
-          expect(
-            checkWindow(c, width),
-            `rule 3: ${on.tool.name}, ${c.title}, ${width} columns: no doubled rows`,
-          ).toEqual(input);
-        }
+        // output cut out of a CRLF text can end in a lone CR.
+        for (const end of web.some(({ tool }) => tool === on.tool)
+          ? [""]
+          : ["", "\r"])
+          for (const width of WIDTHS) {
+            const input = lines(count);
+            const c = toolCase(
+              on,
+              "ok",
+              `${count} CRLF lines${end && ", last CR"}`,
+              input.join("\r\n") + end,
+            );
+            expect(
+              checkWindow(c, width),
+              `rule 3: ${on.tool.name}, ${c.title}, ${width} columns: no doubled rows`,
+            ).toEqual(input);
+          }
   });
 
   it("HTML export has the same two views", async () => {
@@ -988,16 +975,13 @@ describe("rule 6: read_github files get a line-number gutter", () => {
       });
   });
 
-  it("CRLF files lose the gutter (today)", () => {
-    const input = numbered(12, token, "\r\n");
+  it("CRLF files have the gutter too", () => {
+    // a read_range ends after the last line's CR.
+    const input = `${numbered(8, token, "\r\n")}\r`;
     sweep(6, [toolCase(github[0]!, "ok", "CRLF lines", input)], (view) => {
-      // the last line has no CR, so it alone still gets a number column.
-      const rows = texts(view.result).filter((row) => tokensIn([row]).length);
-      for (const row of rows.slice(0, -1))
-        expect(row, `${view.at}: number stays in the text`).toMatch(
-          /│ \d+: t\d{3}$/,
-        );
-      expect(rows.at(-1), `${view.at}: last line`).toBe("12 │ t012");
+      expect(texts(view.result), view.at).toEqual(
+        range(8).map((n) => `${n} │ ${token(n)}`),
+      );
     });
   });
 });
