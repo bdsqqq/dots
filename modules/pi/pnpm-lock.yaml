@@ -838,15 +838,6 @@ importers:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
-  packages/extensions/zmx:
-    devDependencies:
-      '@earendil-works/pi-coding-agent':
-        specifier: 'catalog:'
-        version: 1.11.0(patch_hash=7995f078f81b973cb93977779b740a30366cb883e27bd7718fbbc8f62bd69039)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
-      '@earendil-works/pi-tui':
-        specifier: 'catalog:'
-        version: 1.11.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
-
 packages:
 
   '@anthropic-ai/sdk@0.129.0':

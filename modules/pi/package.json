@@ -101,8 +101,7 @@
       "./dist/extensions/skill.js",
       "./dist/extensions/system-prompt.js",
       "./dist/extensions/tool-output.js",
-      "./dist/extensions/web-search.js",
-      "./dist/extensions/zmx.js"
+      "./dist/extensions/web-search.js"
     ]
   }
 }
