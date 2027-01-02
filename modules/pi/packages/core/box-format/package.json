@@ -8,7 +8,6 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@bds_pi/show": "workspace:*",
     "@earendil-works/pi-tui": "catalog:"
   },
   "devDependencies": {
