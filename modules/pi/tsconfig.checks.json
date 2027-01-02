@@ -7,7 +7,6 @@
   "include": [
     "tsdown.config.ts",
     "packages/core/box-format/*.ts",
-    "packages/core/prompt-patch/*.ts",
-    "packages/core/web-retrieval/evaluate.ts"
+    "packages/core/prompt-patch/*.ts"
   ]
 }
