@@ -506,6 +506,42 @@ describe("rule 2: renderers give content only", () => {
       });
   });
 
+  it("cuts long arguments and then adds search queries or a file count", () => {
+    const previews = [
+      {
+        tool: webSearch,
+        name: "web_search",
+        key: "objective",
+        max: 70,
+        suffixes: [[{ search_queries: ["rows", "cells"] }, "[rows, cells]"]],
+      },
+      ...agents.map(({ tool, name, args }) => ({
+        tool,
+        name,
+        key: Object.keys(args).at(-1)!,
+        max: tool === codeReview ? 70 : 80,
+        suffixes: ["oracle", "code_review"].includes(name)
+          ? [
+              [{ files: ["a.ts"] }, "(1 file)"],
+              [{ files: ["a.ts", "b.ts"] }, "(2 files)"],
+            ]
+          : [],
+      })),
+    ] as const;
+    for (const { tool, name, key, max, suffixes } of previews)
+      for (const [extra, suffix] of [[{}, ""], ...suffixes] as const)
+        for (const length of [max, max + 1]) {
+          const args = { [key]: "x".repeat(length), ...extra };
+          const shown = "x".repeat(max) + (length > max ? "..." : "");
+          sweep(2, [only({ tool, args })], (view) =>
+            expect(
+              joined(callCells(view)),
+              `${view.at}: ${length} characters`,
+            ).toBe(squeeze(name + shown + suffix)),
+          );
+        }
+  });
+
   it("search queries and file counts after the argument are muted (today)", () => {
     const rows = [
       {

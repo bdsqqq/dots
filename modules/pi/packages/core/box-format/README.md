@@ -8,7 +8,9 @@ wraps the text whole so colors and links can span lines.
    settled, `│` rail, one `╰────` footer, no background boxes.
    ([patch](../../../patches/pi-coding-agent-1.11.0.patch), `tool-execution.js`)
 2. **renderers give content only.** the call row is the bold tool name plus a
-   dim argument ([sub-agents](../sub-agent-render/index.ts),
+   dim argument, cut at 70 characters in `web_search` and
+   `code_review` and 80 in the other sub-agents, then `[queries]` or
+   `(1 file)` in muted ([sub-agents](../sub-agent-render/index.ts),
    [github](../../extensions/github/index.ts)). exceptions: bash shows
    `$ command`, skill shows `using <name> skill`, and the `read_web_page`
    argument keeps the title color.
