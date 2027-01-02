@@ -79,7 +79,6 @@ type Row = { raw: string; cells: Cell[]; text: string };
 function parseRow(raw: string): Row {
   const cells: Cell[] = [];
   let style: Omit<Cell, "ch"> = { bold: false };
-  // oxlint-disable-next-line no-control-regex
   const token = /\x1b\[([\d;]*)m|\x1b\]8;[^;]*;(.*?)(?:\x07|\x1b\\)|(.)/gsu;
   for (const [, sgr, url, ch] of raw.matchAll(token)) {
     if (ch !== undefined) cells.push({ ch, ...style });
