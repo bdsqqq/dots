@@ -1,9 +1,5 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "allowImportingTsExtensions": true,
-    "lib": ["es2023"]
-  },
   "include": [
     "tsdown.config.ts",
     "packages/core/box-format/*.ts",
