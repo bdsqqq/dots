@@ -15,6 +15,7 @@ import {
   getPackageDir,
   initTheme,
   ToolExecutionComponent,
+  type Theme,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -38,6 +39,7 @@ import {
 } from "@bds_pi/github";
 import { createLibrarianTool } from "@bds_pi/librarian";
 import { createOracleTool } from "@bds_pi/oracle";
+import { createReadTool } from "@bds_pi/read";
 import { createReadWebPageTool } from "@bds_pi/read-web-page";
 import { createSkillTool } from "@bds_pi/skill";
 import {
@@ -140,24 +142,27 @@ type View = {
   result: Row[];
   /** rows each renderer returned, before the shell clamps them. */
   returned: { width: number; rows: readonly string[] }[];
+  /** the theme the shell gave the call renderer. */
+  theme: Theme | undefined;
 };
 
 function renderFrame(c: Case, width: number, expanded: boolean) {
   const returned: View["returned"] = [];
   const thrown: unknown[] = [];
+  let theme: Theme | undefined;
   const probe =
     (renderer: (...args: any[]) => Component) =>
     (...args: any[]): Component => {
       try {
         const component = renderer(...args);
-        return {
-          render(width) {
-            const rows = component.render(width);
-            returned.push({ width, rows });
-            return rows;
-          },
-          invalidate: () => component.invalidate(),
+        const render = component.render.bind(component);
+        // in place: pi's own renderers expect their component back to reuse it.
+        component.render = (width) => {
+          const rows = render(width);
+          returned.push({ width, rows });
+          return rows;
         };
+        return component;
       } catch (error) {
         thrown.push(error);
         throw error;
@@ -171,7 +176,12 @@ function renderFrame(c: Case, width: number, expanded: boolean) {
     {},
     {
       ...c.tool,
-      ...(renderCall && { renderCall: probe(renderCall) }),
+      ...(renderCall && {
+        renderCall: probe((...args: Parameters<typeof renderCall>) => {
+          theme = args[1];
+          return renderCall(...args);
+        }),
+      }),
       ...(renderResult && { renderResult: probe(renderResult) }),
     },
     { requestRender() {} } as ConstructorParameters<
@@ -188,12 +198,12 @@ function renderFrame(c: Case, width: number, expanded: boolean) {
   component.setExpanded(expanded);
   const frame = component.render(width, false).map(parseRow);
   if (thrown.length) throw thrown[0];
-  return { frame, returned };
+  return { frame, returned, theme };
 }
 
 const PREFIX = 3;
 function show(rule: number, c: Case, width: number, expanded: boolean): View {
-  const { frame, returned } = renderFrame(c, width, expanded);
+  const { frame, returned, theme } = renderFrame(c, width, expanded);
   // rule 1 checks the footer; dropping it here keeps a footer bug out of the rest.
   const content = (rows: Row[]) => rows.filter((row) => row.text !== " ╰────");
   const rows = content(frame);
@@ -212,6 +222,7 @@ function show(rule: number, c: Case, width: number, expanded: boolean): View {
     call: bodies(rows.slice(1, resultStart)),
     result: bodies(rows.slice(resultStart)),
     returned,
+    theme,
   };
 }
 
@@ -446,6 +457,8 @@ describe("rule 1: the shell owns the chrome", () => {
 describe("rule 2: renderers give content only", () => {
   const callCells = (view: View) => visible(view.call);
   const only = (c: Omit<Case, "title">): Case => ({ title: "call row", ...c });
+  const colorOf = (view: View, role: "dim" | "muted") =>
+    parseRow(view.theme!.fg(role, "x")).cells[0]!.fg;
 
   it("shows a bold name and a dim argument", () => {
     const rows = [
@@ -475,12 +488,43 @@ describe("rule 2: renderers give content only", () => {
         expect(joined(rest), `${view.at}: then the argument`).toBe(
           squeeze(argument),
         );
-        const colors = [...new Set(rest.map((cell) => cell.fg))];
-        expect(colors, `${view.at}: argument colors`).toHaveLength(1);
+        const dim = colorOf(view, "dim");
+        expect(dim, `${view.at}: the theme has a dim color`).toBeDefined();
+        expect(
+          [...new Set(rest.map((cell) => cell.fg))],
+          `${view.at}: the argument has the theme's dim color`,
+        ).toEqual([dim]);
         expect(
           title.map((cell) => cell.fg),
-          `${view.at}: the argument is dimmer than the name`,
-        ).not.toContain(colors[0]);
+          `${view.at}: the name is not dim`,
+        ).not.toContain(dim);
+      });
+  });
+
+  it("search queries and file counts after the argument are muted (today)", () => {
+    const rows = [
+      {
+        tool: webSearch,
+        args: { objective: "wrapping", search_queries: ["rows", "cells"] },
+        argument: "wrapping",
+        suffix: "[rows, cells]",
+      },
+      {
+        tool: agents.find(({ name }) => name === "oracle")!.tool,
+        args: { task: "wrapping", files: ["a.ts", "b.ts"] },
+        argument: "wrapping",
+        suffix: "(2 files)",
+      },
+    ];
+    for (const { tool, args, argument, suffix } of rows)
+      sweep(2, [only({ tool, args })], (view) => {
+        const cells = callCells(view);
+        const withColor = (role: "dim" | "muted") =>
+          joined(cells.filter((cell) => cell.fg === colorOf(view, role)));
+        expect(withColor("dim"), `${view.at}: dim text`).toBe(argument);
+        expect(withColor("muted"), `${view.at}: muted text`).toBe(
+          squeeze(suffix),
+        );
       });
   });
 
@@ -903,6 +947,27 @@ describe("rule 6: read_github files get a line-number gutter", () => {
           expect(texts(view.result), `${view.at}: text as given`).toEqual(
             input.split("\n"),
           );
+      });
+  });
+
+  it("read keeps pi's native view, without the gutter", () => {
+    const tool = createReadTool() as ToolDefinition<any>;
+    const on = { tool, args: { path: "src/notes.txt" } };
+    const inputs = {
+      plain: lines(30).join("\n"),
+      numbered: numbered(30, token),
+    };
+    for (const [kind, input] of Object.entries(inputs))
+      sweep(6, [toolCase(on, "ok", `${kind} lines`, input)], (view) => {
+        const rows = texts(view.result);
+        expect(
+          rows.filter((row) => /^\s*\d*\s*│/.test(row)),
+          `${view.at}: gutter rows`,
+        ).toEqual([]);
+        // pi shows no file text until the row is expanded.
+        expect(rows.filter(Boolean), `${view.at}: text as given`).toEqual(
+          view.expanded ? input.split("\n") : [],
+        );
       });
   });
 
