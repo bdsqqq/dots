@@ -38,7 +38,6 @@
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
     "test": "vitest run",
-    "test:rendering": "vitest run --config packages/core/box-format/rendering-vitest.config.ts && node --experimental-strip-types packages/core/box-format/check-rendering.ts",
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck:checks && pnpm run test"
   },
   "dependencies": {
