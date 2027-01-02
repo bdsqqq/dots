@@ -379,6 +379,22 @@
          }
      }
  
+@@ -6371,6 +6447,7 @@ impl Niri {
+ 
+         let mut screencopy_state = mem::take(&mut self.screencopy_state);
+ 
++        self.shell_glass.is_asked.set(arriving.is_some());
+         screencopy_state.with_queues_mut(arriving, |queue| {
+             let (damage_tracker, screencopy) = queue.split();
+             if let Some(screencopy) = screencopy {
+@@ -6431,6 +6508,7 @@ impl Niri {
+             }
+         });
+ 
++        self.shell_glass.is_asked.set(false);
+         self.screencopy_state = screencopy_state;
+     }
+ 
 --- a/src/protocols/mod.rs
 +++ b/src/protocols/mod.rs
 @@ -5,6 +5,7 @@ pub mod gamma_control;
@@ -1794,17 +1810,17 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,880 @@
+@@ -0,0 +1,920 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
 +//! refract that copy. So they always show the frame that they are a part of. A lens that refracts all
 +//! that is below it has a copy of its own.
 +
-+use std::cell::{OnceCell, RefCell};
++use std::cell::{Cell, OnceCell, RefCell};
 +use std::ffi::CStr;
 +use std::rc::Rc;
-+use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 +use std::sync::{Arc, Mutex, Once};
 +
 +use anyhow::{ensure, Context as _};
@@ -1915,7 +1931,7 @@
 +    Copy {
 +        mipmaps: bool,
 +        shared: Shared,
-+        failed: Arc<AtomicBool>,
++        tries: Arc<Tries>,
 +    },
 +    Lens {
 +        lens: Box<Lens>,
@@ -1941,8 +1957,25 @@
 +    id: Id,
 +    commit: CommitCounter,
 +    last: Option<T>,
-+    /// Then the next frame has to try again, even if nothing else changes.
-+    failed: Arc<AtomicBool>,
++    tries: Arc<Tries>,
++}
++
++/// A copy that fails is tried again in the next frames, even if nothing else changes. But not for
++/// ever: then that waits for something below to change.
++#[derive(Debug, Default)]
++struct Tries {
++    failed: AtomicBool,
++    /// How often it was tried again since it last worked.
++    again: AtomicUsize,
++}
++
++const MAX_TRIES_AGAIN: usize = 3;
++
++impl Tries {
++    fn try_again(&self) -> bool {
++        self.failed.swap(false, Ordering::Relaxed)
++            && self.again.fetch_add(1, Ordering::Relaxed) < MAX_TRIES_AGAIN
++    }
 +}
 +
 +impl<T> Default for Drawn<T> {
@@ -1951,15 +1984,15 @@
 +            id: Id::new(),
 +            commit: Default::default(),
 +            last: None,
-+            failed: Default::default(),
++            tries: Default::default(),
 +        }
 +    }
 +}
 +
 +impl<T: PartialEq> Drawn<T> {
-+    fn update(&mut self, now: T) {
-+        let failed = self.failed.swap(false, Ordering::Relaxed);
-+        if failed || self.last.as_ref() != Some(&now) {
++    fn update(&mut self, now: T, may_try_again: bool) {
++        let try_again = may_try_again && self.tries.try_again();
++        if try_again || self.last.as_ref() != Some(&now) {
 +            self.last = Some(now);
 +            self.commit.increment();
 +        }
@@ -1995,12 +2028,15 @@
 +    area: Option<Rectangle<i32, Physical>>,
 +    mipmaps: bool,
 +    own_copies: usize,
++    may_try_again: bool,
 +}
 +
 +#[derive(Default)]
 +pub struct ShellGlassState {
 +    /// Only there if the glass can be drawn.
 +    pub global: Option<GlobalId>,
++    /// A client only asks whether something changed. Trying again would be a change, every time.
++    pub is_asked: Cell<bool>,
 +    frame: RefCell<GlassFrame>,
 +}
 +
@@ -2020,6 +2056,7 @@
 +            number: frame.number + 1,
 +            output: lowest.map(|_| output.clone()),
 +            lowest,
++            may_try_again: !self.is_asked.get(),
 +            ..Default::default()
 +        };
 +    }
@@ -2073,7 +2110,10 @@
 +                frame.shared.clone()
 +            };
 +
-+            drawn.lens.update((lens, place.geometry, place.scale));
++            let again = frame.may_try_again;
++            drawn
++                .lens
++                .update((lens, place.geometry, place.scale), again);
 +            push(ShellGlassElement {
 +                id: drawn.lens.id.clone(),
 +                commit: drawn.lens.commit,
@@ -2089,7 +2129,7 @@
 +            });
 +            if own {
 +                let mipmaps = lens.blur() > 0.;
-+                drawn.copy.update(mipmaps);
++                drawn.copy.update(mipmaps, again);
 +                push(ShellGlassElement {
 +                    id: drawn.copy.id.clone(),
 +                    commit: drawn.copy.commit,
@@ -2098,7 +2138,7 @@
 +                    part: Part::Copy {
 +                        mipmaps,
 +                        shared,
-+                        failed: drawn.copy.failed.clone(),
++                        tries: drawn.copy.tries.clone(),
 +                    },
 +                });
 +            }
@@ -2118,7 +2158,8 @@
 +        let output = frame.output.take()?;
 +        let drawn = output.user_data().get_or_insert(DrawnCopies::default);
 +        let drawn = &mut drawn.0.borrow_mut()[target as usize];
-+        drawn.update((std::mem::take(&mut frame.lenses), frame.mipmaps));
++        let now = (std::mem::take(&mut frame.lenses), frame.mipmaps);
++        drawn.update(now, frame.may_try_again);
 +        Some(ShellGlassElement {
 +            id: drawn.id.clone(),
 +            commit: drawn.commit,
@@ -2127,7 +2168,7 @@
 +            part: Part::Copy {
 +                mipmaps: frame.mipmaps,
 +                shared: frame.shared.clone(),
-+                failed: drawn.failed.clone(),
++                tries: drawn.tries.clone(),
 +            },
 +        })
 +    }
@@ -2199,6 +2240,7 @@
 +thread_local! {
 +    /// Copies the whole output, to compare with.
 +    pub static COPY_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    pub static FAIL_TO_ALLOCATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 +    pub static FAIL_TO_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 +    /// How often an error was returned, if that never ends. 0 if it does.
 +    pub static ENDLESS_ERRORS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2324,12 +2366,26 @@
 +    let transform = frame.transformation();
 +    let from = transform.transform_rect_in(on_screen, &output_size);
 +    let size = from.size.to_logical(1).to_buffer(1, Transform::Normal);
++    #[cfg(test)]
++    let size = if FAIL_TO_ALLOCATE.get() {
++        Size::from((1 << 25, 1))
++    } else {
++        size
++    };
 +    let texture = match last.filter(|texture| texture.size() == size) {
 +        Some(texture) => texture,
 +        None => {
-+            let mut guard = frame.renderer();
-+            let texture = guard.as_mut().create_buffer(Fourcc::Abgr8888, size);
-+            texture.context("error creating the texture")?
++            // An error there is only found by asking, and a copy to it would be the next one.
++            let drain = |gl: &ffi::Gles2| drain_errors(|| unsafe { gl.GetError() });
++            ensure!(frame.with_context(drain)?, "errors without an end");
++            let texture = frame
++                .renderer()
++                .as_mut()
++                .create_buffer(Fourcc::Abgr8888, size);
++            let texture: GlesTexture = texture.context("error creating the texture")?;
++            let error = frame.with_context(|gl| unsafe { gl.GetError() })?;
++            ensure!(error == ffi::NO_ERROR, "no texture: {error:#x}");
++            texture
 +        }
 +    };
 +
@@ -2570,10 +2626,7 @@
 +        cache: &UserDataMap,
 +    ) -> Result<(), GlesError> {
 +        let _span = tracy_client::span!("ShellGlassElement::capture_framebuffer");
-+        let Part::Copy {
-+            mipmaps, failed, ..
-+        } = &self.part
-+        else {
++        let Part::Copy { mipmaps, tries, .. } = &self.part else {
 +            return Ok(());
 +        };
 +        let kept = cache.get_or_insert::<Kept, _>(Default::default);
@@ -2582,9 +2635,12 @@
 +        let res = frame.with_gpu_span(location, |frame| {
 +            try_copy(frame, dst, self.geometry.loc, last, *mipmaps, self.frame)
 +        });
++        if res.is_ok() {
++            tries.again.store(0, Ordering::Relaxed);
++        }
 +        let copy = res.unwrap_or_else(|err| {
 +            warn_once(err);
-+            failed.store(true, Ordering::Relaxed);
++            tries.failed.store(true, Ordering::Relaxed);
 +            dont_time(frame, self.frame);
 +            Below {
 +                texture: None,
@@ -2686,7 +2742,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1334 @@
+@@ -0,0 +1,1501 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -2709,6 +2765,10 @@
 +use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
 +use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 +use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
++use smithay::reexports::wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
++    Event as CaptureEvent, ZwlrScreencopyFrameV1,
++};
++use smithay::reexports::wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 +use smithay::utils::user_data::UserDataMap;
 +use smithay::utils::{Logical, Physical, Rectangle, Size, Transform};
 +use wayland_client::delegate_noop;
@@ -2720,12 +2780,15 @@
 +
 +use super::client::{ClientId, LayerConfigureProps, State as ClientState};
 +use super::Fixture;
++use crate::niri::RedrawState;
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_manager_v1::NiriShellGlassManagerV1;
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_v1::NiriShellGlassV1;
 +use crate::protocols::shell_glass::VECTORS;
 +use crate::render_helpers::glass_timer::{LINES, SWITCH};
 +use crate::render_helpers::shaders::Shaders;
-+use crate::render_helpers::shell_glass::{COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_COPY};
++use crate::render_helpers::shell_glass::{
++    COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_ALLOCATE, FAIL_TO_COPY,
++};
 +use crate::render_helpers::{copy_framebuffer, RenderCtx, RenderTarget};
 +
 +delegate_noop!(ClientState: NiriShellGlassManagerV1);
@@ -2733,6 +2796,29 @@
 +delegate_noop!(ClientState: WlRegion);
 +delegate_noop!(ClientState: ignore WlShm);
 +delegate_noop!(ClientState: WlShmPool);
++delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
++
++thread_local! {
++    /// How many captures a client got.
++    static CAPTURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
++impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
++    fn event(
++        _: &mut Self,
++        _: &ZwlrScreencopyFrameV1,
++        event: CaptureEvent,
++        _: &(),
++        _: &wayland_client::Connection,
++        _: &wayland_client::QueueHandle<Self>,
++    ) {
++        match event {
++            CaptureEvent::Ready { .. } => CAPTURED.set(CAPTURED.get() + 1),
++            CaptureEvent::Failed => panic!("the capture failed"),
++            _ => (),
++        }
++    }
++}
 +
 +struct Locker;
 +delegate_noop!(Locker: ignore WlRegistry);
@@ -3493,6 +3579,143 @@
 +            assert_eq!(COPIES.get(), 0);
 +        }
 +    }
++}
++
++#[test]
++fn egl_shell_glass_that_keeps_failing_is_given_up() {
++    let lines = std::env::temp_dir().join(format!("niri-glass-lines-{}", std::process::id()));
++    let file = File::create(&lines).unwrap();
++    let log = tracing_subscriber::fmt()
++        .with_env_filter("niri::render_helpers=warn,smithay::backend::renderer::gles=error")
++        .with_writer(move || file.try_clone().unwrap());
++    let _guard = tracing::subscriber::set_default(log.finish());
++    let whole = pill(300., 200.);
++    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
++        let mut scene = Scene::new("scale 1.5");
++        scene.set(&[lens]);
++        let glass = scene.fresh();
++        let mut screen = scene.screen();
++        let before = std::fs::read_to_string(&lines).unwrap().lines().count();
++        COPIES.set(0);
++        FAIL_TO_ALLOCATE.set(true);
++        for i in 0..24 {
++            let (drawn, black) = scene.draw(&mut screen);
++            assert_eq!(drawn, i < 4, "{i}");
++            assert!(black.at(600, 318)[..3].iter().all(|v| *v < 8));
++        }
++        assert_eq!(COPIES.get(), 4);
++        let log = std::fs::read_to_string(&lines).unwrap();
++        let written: Vec<_> = log.lines().skip(before).collect();
++        // One for each, and that the glass is black.
++        assert!((4..=5).contains(&written.len()), "{written:#?}");
++
++        // It doesn't come back by itself, but as soon as something below it changes.
++        FAIL_TO_ALLOCATE.set(false);
++        assert!(!scene.draw(&mut screen).0);
++        scene.move_window(160.);
++        let moved = scene.draw(&mut screen).1;
++        assert_same(&moved, &scene.fresh(), "moved");
++        scene.move_window(150.);
++        assert_same(&scene.draw(&mut screen).1, &glass, "back");
++
++        // Then one that fails is tried again, as ever.
++        FAIL_TO_ALLOCATE.set(true);
++        scene.move_window(160.);
++        scene.draw(&mut screen);
++        FAIL_TO_ALLOCATE.set(false);
++        assert_same(&scene.draw(&mut screen).1, &moved, "tried again");
++        assert!(!scene.draw(&mut screen).0);
++    }
++    std::fs::remove_file(&lines).unwrap();
++}
++
++#[test]
++fn egl_shell_glass_that_keeps_failing_lets_captures_rest() {
++    let whole = pill(300., 200.);
++    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
++        let mut scene = Scene::new("scale 1.5");
++        scene.set(&[lens]);
++        scene.f.niri_complete_animations();
++        let id = scene.f.add_client();
++        scene.f.double_roundtrip(id);
++        let client = scene.f.client(id);
++        let registry = client.display.get_registry(&client.qh, ());
++        let name = |interface: &str| {
++            let globals = &client.state.globals;
++            let global = globals.iter().find(|global| global.interface == interface);
++            global.unwrap().name
++        };
++        let manager: ZwlrScreencopyManagerV1 =
++            registry.bind(name("zwlr_screencopy_manager_v1"), 3, &client.qh, ());
++        let shm: WlShm = registry.bind(name("wl_shm"), 1, &client.qh, ());
++
++        let rest = |scene: &mut Scene| {
++            let state = scene.f.niri().output_state.get_mut(&scene.output).unwrap();
++            state.redraw_state = RedrawState::Idle;
++            state.unfinished_animations_remain = false;
++        };
++        // Whether it gets one at once.
++        let size = scene.output.current_mode().unwrap().size;
++        let capture = |scene: &mut Scene| {
++            let client = scene.f.client(id);
++            let output = client.output("headless-1");
++            let bytes = size.w * size.h * 4;
++            let fd = unsafe { libc::memfd_create(c"capture".as_ptr(), 0) };
++            let file = unsafe { File::from_raw_fd(fd) };
++            file.set_len(bytes as u64).unwrap();
++            let pool = shm.create_pool(file.as_fd(), bytes, &client.qh, ());
++            let format = Format::Xrgb8888;
++            let buffer = pool.create_buffer(0, size.w, size.h, size.w * 4, format, &client.qh, ());
++            let frame = manager.capture_output(0, &output, &client.qh, ());
++            frame.copy_with_damage(&buffer);
++            let before = CAPTURED.get();
++            scene.f.double_roundtrip(id);
++            CAPTURED.get() > before
++        };
++
++        for fails in [false, true] {
++            // A client that starts has none of this yet.
++            FAIL_TO_COPY.set(fails);
++            scene.move_window(if fails { 160. } else { 150. });
++            rest(&mut scene);
++            COPIES.set(0);
++            let got = (0..20).take_while(|_| capture(&mut scene)).count();
++            assert_eq!(got, 1, "fails: {fails}");
++            assert_eq!(COPIES.get(), 1, "fails: {fails}");
++            // What waits gets the next change.
++            let before = CAPTURED.get();
++            scene.move_window(170.);
++            rest(&mut scene);
++            let output = scene.output.clone();
++            scene.f.niri().queue_redraw(&output);
++            scene.f.double_roundtrip(id);
++            assert_eq!(CAPTURED.get(), before + 1, "fails: {fails}");
++        }
++        FAIL_TO_COPY.set(false);
++    }
++}
++
++#[test]
++fn egl_shell_glass_that_fails_keeps_no_textures() {
++    let mut scene = Scene::new("scale 1.5");
++    scene.set(&[pill(300., 200.)]);
++    let mut screen = scene.screen();
++    let mut alive = Vec::new();
++    for i in 0..60 {
++        FAIL_TO_ALLOCATE.set(i % 3 != 0);
++        scene.move_window(if i % 2 == 0 { 150. } else { 160. });
++        scene.draw(&mut screen);
++        let count = |gl: &ffi::Gles2| {
++            let names = 1..10_000;
++            names
++                .filter(|name| unsafe { gl.IsTexture(*name) } != 0)
++                .count()
++        };
++        alive.push(scene.renderer(|r| r.with_context(count)).unwrap());
++    }
++    FAIL_TO_ALLOCATE.set(false);
++    let (early, late) = (alive[6..12].iter().max(), alive[54..].iter().max());
++    assert!(late <= early, "{alive:?}");
 +}
 +
 +#[test]
