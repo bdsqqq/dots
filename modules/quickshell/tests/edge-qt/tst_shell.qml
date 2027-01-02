@@ -606,7 +606,7 @@ ShellCase {
         const slop = Application.styleHints.startDragDistance
         const drawn = () => -l.contentItem.mapToItem(l, 0, 0).y
         for (const way of [1, -1]) {
-            l.contentY = way > 0 ? l.originY - l.topMargin : l.originY + l.contentHeight - l.height
+            l.scrollTo(way > 0 ? l.originY - l.topMargin : l.originY + l.contentHeight - l.height)
             wait(50)
             const from = l.contentY, x = l.width / 2
             let y = way > 0 ? 80 : l.height - 80

@@ -298,7 +298,7 @@ TestCase {
         for (let i = 1; i <= 100; i++) history.record(notice(i, i % 5 === 1 && i < 96 ? "one" + i : "big"))
         const c = make()
         c.isOpen = true
-        for (let i = 0; i < 10; i++) { list(c).forceLayout(); list(c).contentY = list(c).end; wait(5) }
+        for (let i = 0; i < 10; i++) { list(c).forceLayout(); c.scrollTo(list(c).end - list(c).start); wait(5) }
         verify(row(c, 1), "the last card")
         const at = look(c)
         for (let i = 0; i < 40; i++) { compare(look(c), at); wait(16) }
@@ -418,6 +418,140 @@ TestCase {
         verify(c.isOpen)
     }
 
+    // how far the card being read strays from its place, over every frame drawn.
+    function strayed(c, id, act) {
+        const r = row(c, id), at = r.viewY
+        let most = 0
+        const watch = () => most = Math.max(most, Math.abs((row(c, id)?.viewY ?? 1e4) - at))
+        c.frameSwapped.connect(watch)
+        act()
+        c.frameSwapped.disconnect(watch)
+        return most
+    }
+    function read(c, y) {
+        c.isOpen = true
+        tryVerify(() => c.usable && !c.busy)
+        c.scrollTo(y)
+        wait(350)
+    }
+    function test_hidden_ones_leave_above() {
+        fill(60, 20)
+        const c = make()
+        read(c, 675)
+        const most = strayed(c, 55, () => { for (const id of [17, 37]) { history.forget(id); wait(350) } })
+        verify(most < 1, most)
+    }
+    function test_groups_turn_above_data() { return [{ tag: "open", on: true }, { tag: "shut", on: false }] }
+    function test_groups_turn_above(d) {
+        fill(60, 20)
+        const c = make(), keys = [0, 1, 2].map(i => history.entries[i].key)
+        if (!d.on) for (const k of keys) c.setExpanded(k, true)
+        read(c, d.on ? 675 : 1500)
+        const id = list(c).anchorId
+        const most = strayed(c, id, () => { for (const k of keys) { c.setExpanded(k, d.on); wait(120) } wait(400) })
+        verify(most < 1, most)
+    }
+
+    // what comes, goes, is replaced, opens and shuts above, in and below what is read.
+    // the card being read keeps its place on every frame, unless the list ends there
+    // or it is its own group that changes.
+    property int from: 1
+    property int seeds: 8
+    function test_the_card_being_read_stays_data() { return Array.from({ length: seeds }, (_, i) => ({ tag: "seed " + (from + i), seed: from + i })) }
+    function test_the_card_being_read_stays(d) {
+        fill(60, 20)
+        const c = make(), l = list(c)
+        c.isOpen = true
+        tryVerify(() => c.usable && !c.busy)
+        let roll = d.seed * 7919, last = 100, most = 0, worst = ""
+        const below = n => { roll = roll * 48271 % 2147483647; return Math.floor(roll / 2147483647 * n) }
+        below(2)
+        let id = 0, at = 0, what = "", ends = false
+        const look = () => {
+            const r = id ? row(c, id) : null
+            if (!r || !r.shown || l.contentY <= l.start + 1 || l.contentY >= l.end - 1) ends = true
+            if (ends) return
+            const off = Math.abs(r.viewY - at)
+            if (off > most) { most = off; worst = what }
+        }
+        c.frameSwapped.connect(look)
+        for (let k = 0; k < 40; k++) {
+            if (k % 4 === 0) {
+                id = 0
+                c.scrollTo((0.15 + below(70) / 100) * (l.end - l.start))
+                wait(350)
+                id = l.anchorId
+                at = row(c, id)?.viewY ?? 0
+                ends = false
+            }
+            const all = history.entries, e = all[below(all.length)], mine = all.find(x => x.id === id)?.key
+            // its own group may move: another card is read from here on.
+            const act = below(5)
+            const app = act === 0 || act === 2 ? below(24) : 0
+            const key = act === 0 || act === 2 ? "desktop:app" + app : e.key
+            if (key === mine || (act === 2 && e.key === mine)) continue
+            what = JSON.stringify([k, act, e.id, key, id])
+            switch (act) {
+            case 0: history.record(notice(++last, "app" + app)); break
+            case 1: history.forget(e.id); break
+            case 2: history.record(notice(e.id, "app" + app)); break
+            default: c.setExpanded(e.key, !c.expanded[e.key]); break
+            }
+            wait([0, 16, 60, 350][below(4)])
+        }
+        wait(400)
+        c.frameSwapped.disconnect(look)
+        verify(most < 1, most + " " + worst)
+    }
+
+    // what moved the card isn't followed yet, and someone scrolls.
+    function test_a_scroll_before_it_is_followed_data() { return ["scrollTo", "finger", "wheel"].map(how => ({ tag: how })) }
+    function test_a_scroll_before_it_is_followed(d) {
+        fill(60, 20)
+        const c = make(), l = list(c)
+        read(c, 675)
+        const t = touchEvent(c.contentItem), was = l.contentY
+        if (d.tag === "finger") t.press(0, l, 100, 300).commit()
+        row(c, l.anchorId).y += 30
+        verify(l.astray)
+        if (d.tag === "scrollTo") c.scrollTo(was - l.start + 300)
+        else if (d.tag === "wheel") mouseWheel(l, 100, 300, 0, -240)
+        else for (let i = 1; i <= 6; i++) t.move(0, l, 100, 300 - i * 20).commit()
+        if (d.tag === "finger") { wait(80); t.move(0, l, 100, 180).commit(); wait(80); t.release(0, l, 100, 180).commit() }
+        wait(500)
+        const went = l.contentY - was
+        verify(d.tag === "scrollTo" ? Math.abs(went - 300) <= 1 : went > 40, went)
+        const id = l.anchorId
+        verify(id !== 0)
+        const most = strayed(c, id, () => { history.record(notice(201, "newer")); wait(400) })
+        verify(most < 1, most)
+    }
+    // hidden, no frame follows: the next opening starts at the newest, and its first does.
+    function test_unfollowed_while_hidden() {
+        fill(40, 20)
+        const c = make(), l = list(c)
+        read(c, 740)
+        c.keyed = false
+        c.isOpen = false
+        tryVerify(() => !c.mapped)
+        history.forget(38)
+        history.record(notice(200, "new"))
+        row(c, l.anchorId || 200).y += 10
+        l.astray = true
+        wait(300)
+        c.isOpen = true
+        tryVerify(() => c.usable && !c.busy)
+        compare(l.astray, false)
+        compare(l.contentY, l.start)
+        let frames = 0
+        const count = () => frames++
+        wait(1000)
+        c.afterAnimating.connect(count)
+        wait(300)
+        c.afterAnimating.disconnect(count)
+        compare(frames, 0)
+    }
+
     // rows come, go and change places all over the list while it is scrolled:
     // a scroll from inside qt's layout freed the row being placed, and crashed.
     // most runs of this did (run.ts marks what is freed), not all.
@@ -437,7 +571,7 @@ TestCase {
             case 1: if (all.length > 9) history.forget(any().id); break
             case 2: history.record(line(++last, below(5), below(2) ? "a body that wraps over to a second line of text, and then some" : "one")); break
             case 3: c.setExpanded(any().key, below(2) === 0); break
-            case 4: l.contentY = l.start + below(1000) / 1000 * Math.max(0, l.end - l.start); break
+            case 4: c.scrollTo(below(1000) / 1000 * Math.max(0, l.end - l.start)); break
             }
             if (below(2)) wait(below(3) * 16)
         }
