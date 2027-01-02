@@ -8,5 +8,6 @@
 /modules/pi/pnpm-workspace.yaml @bdsqqq
 /modules/pi/.npmrc @bdsqqq
 /modules/pi/vitest.config.ts @bdsqqq
+/modules/pi/vitest.setup.ts @bdsqqq
 /modules/pi/tsconfig*.json @bdsqqq
 /modules/pi/tsdown.config.ts @bdsqqq

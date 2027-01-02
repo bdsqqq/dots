@@ -403,7 +403,13 @@ function toolCase(
   }
   // while streaming, bash sends bare output; the command header comes at the end.
   const header = tool === bash && !isPartial ? `$ ${String(args.cmd)}\n\n` : "";
-  return { ...c, result: text(header + output, isError) };
+  return {
+    ...c,
+    result: {
+      ...text(header + output, isError),
+      ...(header && { details: { command: args.cmd } }),
+    },
+  };
 }
 const imageCase = (on: {
   tool: ToolDefinition<any>;
@@ -500,6 +506,45 @@ describe("rule 2: renderers give content only", () => {
       });
   });
 
+  it("cuts long arguments and then adds search queries or a file count", () => {
+    type Suffix = [args: Record<string, unknown>, shown: string];
+    const files: Suffix[] = [
+      [{ files: ["a.ts"] }, "(1 file)"],
+      [{ files: ["a.ts", "b.ts"] }, "(2 files)"],
+    ];
+    const queries: Suffix[] = [
+      [{ search_queries: ["rows", "cells"] }, "[rows, cells]"],
+    ];
+    const previews = [
+      {
+        tool: webSearch,
+        name: "web_search",
+        key: "objective",
+        max: 70,
+        suffixes: queries,
+      },
+      ...agents.map(({ tool, name, args }) => ({
+        tool,
+        name,
+        key: Object.keys(args).at(-1)!,
+        max: tool === codeReview ? 70 : 80,
+        suffixes: ["oracle", "code_review"].includes(name) ? files : [],
+      })),
+    ];
+    for (const { tool, name, key, max, suffixes } of previews)
+      for (const [extra, suffix] of [[{}, ""] as Suffix, ...suffixes])
+        for (const length of [max, max + 1]) {
+          const args = { [key]: "x".repeat(length), ...extra };
+          const shown = "x".repeat(max) + (length > max ? "..." : "");
+          sweep(2, [only({ tool, args })], (view) =>
+            expect(
+              joined(callCells(view)),
+              `${view.at}: ${length} characters`,
+            ).toBe(squeeze(name + shown + suffix)),
+          );
+        }
+  });
+
   it("search queries and file counts after the argument are muted (today)", () => {
     const rows = [
       {
@@ -547,14 +592,14 @@ describe("rule 2: renderers give content only", () => {
     });
   });
 
-  it("read_web_page call row is not bold (today)", () => {
+  it("read_web_page shows a bold name and its URL in the same color", () => {
     sweep(2, [only(web[1]!)], (view) => {
       const cells = callCells(view);
       expect(joined(cells), view.at).toBe(`read_web_page${DOCS}`);
       expect(
         joined(cells.filter((cell) => cell.bold)),
         `${view.at}: bold text`,
-      ).toBe("");
+      ).toBe("read_web_page");
       expect(
         new Set(cells.map((cell) => cell.fg)).size,
         `${view.at}: colors in the row`,
@@ -643,39 +688,55 @@ describe("rule 3: collapsed output keeps both ends", () => {
         }
   });
 
-  it("cuts CRLF output at both ends", () => {
+  it("keeps whitespace-only lines as blank rows", () => {
     for (const on of collapsing)
-      for (const count of COUNTS)
-        for (const width of WIDTHS) {
-          const c = toolCase(
-            on,
-            "ok",
-            `${count} CRLF lines`,
-            lines(count).join("\r\n"),
-          );
-          expect(
-            tokensIn(checkWindow(c, width)),
-            `rule 3: ${on.tool.name}, ${c.title}, ${width} columns: lines in order`,
-          ).toEqual(range(count).map(token));
-        }
+      for (const width of WIDTHS) {
+        const output = ["t001", "", "  ", "\t", "t002"].join("\n");
+        const c = toolCase(on, "ok", "whitespace-only lines", output);
+        expect(
+          checkWindow(c, width),
+          `rule 3: ${on.tool.name}, ${c.title}, ${width} columns`,
+        ).toEqual(["t001", "", "", "", "t002"]);
+      }
   });
 
-  it("web results keep CRLF as one line break", () => {
-    for (const on of web)
+  it("CRLF is one line break", () => {
+    for (const on of collapsing)
       for (const count of COUNTS)
-        for (const width of WIDTHS) {
-          const input = lines(count);
-          const c = toolCase(
-            on,
-            "ok",
-            `${count} CRLF lines`,
-            input.join("\r\n"),
-          );
-          expect(
-            checkWindow(c, width),
-            `rule 3: ${on.tool.name}, ${c.title}, ${width} columns: no doubled rows`,
-          ).toEqual(input);
-        }
+        // output cut out of a CRLF text can end in a lone CR.
+        for (const end of count === 1 ||
+        web.some(({ tool }) => tool === on.tool)
+          ? [""]
+          : ["", "\r"])
+          for (const width of WIDTHS) {
+            const input = lines(count);
+            const c = toolCase(
+              on,
+              "ok",
+              `${count} CRLF lines${end && ", last CR"}`,
+              input.join("\r\n") + end,
+            );
+            expect(
+              checkWindow(c, width),
+              `rule 3: ${on.tool.name}, ${c.title}, ${width} columns: no doubled rows`,
+            ).toEqual(input);
+          }
+  });
+
+  it("a last CR keeps its blank row when the text has no CRLF", () => {
+    for (const on of windowed)
+      for (const [output, rows] of [
+        ["progress\r", ["progress", ""]],
+        // one line of CRLF output, after bash drops the final newline.
+        ["a\r", ["a", ""]],
+        ["a\nb\r", ["a", "b", ""]],
+      ] as const) {
+        const c = toolCase(on, "ok", JSON.stringify(output), output);
+        expect(
+          checkWindow(c, 80),
+          `rule 3: ${on.tool.name}, ${c.title}`,
+        ).toEqual(rows);
+      }
   });
 
   it("HTML export has the same two views", async () => {
@@ -934,7 +995,7 @@ describe("rule 6: read_github files get a line-number gutter", () => {
       });
   });
 
-  it("only read_github has the gutter (today)", () => {
+  it("other github tools print no line numbers, so their text stays as given", () => {
     const input = numbered(30, token);
     for (const on of github.slice(1))
       sweep(6, [toolCase(on, "ok", "numbered lines", input)], (view) => {
@@ -970,16 +1031,13 @@ describe("rule 6: read_github files get a line-number gutter", () => {
       });
   });
 
-  it("CRLF files lose the gutter (today)", () => {
-    const input = numbered(12, token, "\r\n");
+  it("CRLF files have the gutter too", () => {
+    // a read_range ends after the last line's CR.
+    const input = `${numbered(8, token, "\r\n")}\r`;
     sweep(6, [toolCase(github[0]!, "ok", "CRLF lines", input)], (view) => {
-      // the last line has no CR, so it alone still gets a number column.
-      const rows = texts(view.result).filter((row) => tokensIn([row]).length);
-      for (const row of rows.slice(0, -1))
-        expect(row, `${view.at}: number stays in the text`).toMatch(
-          /│ \d+: t\d{3}$/,
-        );
-      expect(rows.at(-1), `${view.at}: last line`).toBe("12 │ t012");
+      expect(texts(view.result), view.at).toEqual(
+        range(8).map((n) => `${n} │ ${token(n)}`),
+      );
     });
   });
 });
@@ -1057,11 +1115,62 @@ describe("rule 7: bash shows a compound command as a tree", () => {
     }
   });
 
-  it("blank line in command leaks the rest (today)", () => {
+  it("hides a command that contains a blank line", () => {
     const on = { tool: bash, args: { cmd: "run1 t001\n\nrun2 t002" } };
-    sweep(7, [toolCase(on, "ok", "blank line", "out 1")], (view) => {
-      expect(texts(view.result), view.at).toEqual(["run2 t002", "", "out 1"]);
+    const cases = (["ok", "error"] as const).map((state) =>
+      toolCase(on, state, "blank line", "out 1"),
+    );
+    sweep(7, cases, (view) => {
+      expect(texts(view.result), view.at).toEqual(["out 1"]);
     });
+  });
+
+  const bashCase = (title: string, output: string, details?: object): Case => ({
+    ...shell,
+    title,
+    result: { ...text(output), details },
+  });
+
+  it("keeps the blank row after a command with a trailing newline", () => {
+    const command = "printf 'ok'\n";
+    const c = bashCase("trailing newline", `$ ${command}\n\nok`, { command });
+    sweep(7, [c], (view) => {
+      expect(texts(view.result), view.at).toEqual(["", "ok"]);
+    });
+  });
+
+  it("strips a `$ ` paragraph that is not the known command", () => {
+    const output = "$ cmd\n\nout";
+    const cases = [
+      { ...bashCase("streaming", output), isPartial: true },
+      bashCase("no metadata", output),
+      bashCase("other command", output, { command: "other" }),
+      bashCase("other command, blank line", output, { command: "a\n\nb" }),
+      bashCase("aborted", output, {
+        command: "other",
+        process: { status: "aborted" },
+      }),
+    ];
+    sweep(7, cases, (view) => {
+      expect(texts(view.result), view.at).toEqual(["out"]);
+    });
+  });
+
+  it("keeps timed-out output that starts with `$ `", () => {
+    // a timeout reports the output without the command header, so even an
+    // exact match is output.
+    for (const command of ["make", "make all", "make\n\nmake all"]) {
+      const output = `$ ${command}\n\nout\n\ntimed out`;
+      const cases = [command, "other"].map((known) =>
+        bashCase(`timed out, ran ${JSON.stringify(known)}`, output, {
+          command: known,
+          process: { status: "timed_out" },
+        }),
+      );
+      sweep(7, cases, (view) => {
+        expect(texts(view.result), view.at).toEqual(output.split("\n"));
+      });
+    }
   });
 });
 
@@ -1260,7 +1369,7 @@ describe("rule 8: sub-agents lead with the failure reason, then the answer", () 
         });
   });
 
-  it("failed code_review shows its summary above the failure (today)", () => {
+  it("failed code_review shows the reason, then its summary, then the answer", () => {
     const output = range(2)
       .map((n) => `### comment\n- **severity:** high\n- **text:** item ${n}`)
       .join("\n");
@@ -1268,15 +1377,13 @@ describe("rule 8: sub-agents lead with the failure reason, then the answer", () 
     const c = settled(on, "failed with comments", { ...failure, output });
     sweep(8, [c], (view) => {
       const rows = texts(view.result);
-      const reason = rows.indexOf("[error] busy");
+      const answer = rows.findIndex((row) => row.includes("### comment"));
+      expect(rows[0], `${view.at}: reason first`).toBe("[error] busy");
       // the summary wraps at 20 columns.
-      expect(rows.slice(0, reason).join(" "), `${view.at}: summary first`).toBe(
-        "2 comments: 2 high",
-      );
       expect(
-        rows.findIndex((row) => row.includes("comment") && !/^\d/.test(row)),
-        `${view.at}: then the reason, then the answer`,
-      ).toBe(reason + 1);
+        rows.slice(1, answer).join(" "),
+        `${view.at}: summary, then the answer`,
+      ).toBe("2 comments: 2 high");
     });
   });
 });

@@ -51,7 +51,7 @@ every change passes these:
 
 ## tests
 
-- **everything inline** — use `if (import.meta.vitest) { ... }` blocks at the bottom of source files. no `__tests__/` directories.
+- **everything inline** — use `if (import.meta.vitest) { ... }` blocks at the bottom of source files. no `__tests__/` directories. one exception: the tool row rule tests are in `packages/core/box-format/tool-rows.test.ts`, because they span several packages.
 - **run vitest via scripts** — use `pnpm run test` (or `pnpm exec vitest run ...` for targeted files).
 - **test outcomes, not implementation** — "prompt appears in editor" not "sendUserMessage was called".
 - **only mock boundaries** — file system, network, LLM. never mock the system under test.

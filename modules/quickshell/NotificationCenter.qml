@@ -174,7 +174,7 @@ PanelWindow {
             // each opening starts at the newest, like macOS.
             list.positionViewAtBeginning()
             // positionViewAtBeginning lands at 0, not past the top margin.
-            list.contentY = list.start
+            list.scrollTo(list.start)
         }
         onUnmapped: {
             center.expanded = Object.create(null)
@@ -430,7 +430,7 @@ PanelWindow {
         relist(listed().filter(id => places[id]?.slot.shown || standing.includes(id)))
     }
     // a test harness's scroll.
-    function scrollTo(y: real): void { list.contentY = list.originY - list.topMargin + y }
+    function scrollTo(y: real): void { list.scrollTo(list.start + y) }
     function setExpanded(key: string, open: bool): void {
         const next = Object.assign(Object.create(null), expanded)
         if (open) next[key] = true
@@ -665,12 +665,17 @@ PanelWindow {
                 property int anchorId: 0
                 property real anchorOffset: 0
                 property bool pinning: false
-                // contentY when the anchor was last taken or applied. qt
-                // refills delegates inside contentY's setter, so a scroll's
-                // contentHeightChanged reaches repin before contentYChanged
-                // reaches capture: a contentY repin didn't set is a scroll.
-                property real anchoredAt: 0
-                readonly property bool userMoving: moving || dragging || flicking
+                // whoever scrolls takes the anchor again: a finger, a flick, a
+                // wheel, or `scrollTo`. qt writes contentY too, to put it on a
+                // whole pixel, and in the middle of a layout: that takes nothing.
+                readonly property bool userMoving: moving || dragging || flicking || past.owned
+                onUserMovingChanged: if (!userMoving) capture()
+                function scrollTo(y: real): void {
+                    pinning = true
+                    contentY = y
+                    pinning = false
+                    take()
+                }
                 function rowItems(): var {
                     const out = []
                     for (let i = 0; i < count; i++) out.push(itemAtIndex(i))
@@ -690,47 +695,57 @@ PanelWindow {
                         if (it && it.birth && !Logic.samePlace(it.place, places[it.eid])) it.letGo()
                     }
                 }
-                function capture(): void {
-                    if (pinning || !center.mapped) return
+                function capture(): void { if (!pinning && center.mapped) take() }
+                function take(): void {
                     const items = rowItems()
                     const a = Logic.scrollAnchor(measured(items), contentY, start, i => !items[i] || !items[i].modelData || items[i].height <= 0)
                     anchorId = a ? items[a.index].eid : 0
                     anchorOffset = a ? a.offset : 0
-                    anchoredAt = contentY
                 }
                 // before the model changes: re-take the anchor among the
                 // rows that hold still (`stable`, per row now: center.ts
                 // holdStable). a group pulled to the top or collapsing
                 // can't hold: the next row that stays does.
                 function hold(stable): void {
+                    if (astray) repin()
                     if (pinning || userMoving) return
                     const items = rowItems()
                     const a = Logic.scrollAnchor(measured(items), contentY, start, i => !items[i] || !stable[i] || items[i].height <= 0)
                     anchorId = a ? items[a.index].eid : 0
                     anchorOffset = a ? a.offset : 0
-                    anchoredAt = contentY
                 }
                 function repin(): void {
-                    if (pinning || userMoving) return
-                    if (Math.abs(contentY - anchoredAt) > 0.01) {
-                        capture()
+                    // the end it was held to may have been a passing guess.
+                    if (pinning) {
+                        astray = true
                         return
                     }
-                    let y = start
+                    astray = false
+                    if (userMoving) return
+                    // read here: in contentHeight's handler `end` is still the old one.
+                    const top = originY - topMargin, bottom = top + topMargin + contentHeight + bottomMargin - height
+                    let y = top
                     if (anchorId !== 0) {
                         const item = rowItems().find(it => it && it.eid === anchorId)
-                        y = item ? Logic.anchoredY(item.y, anchorOffset, start, end)
-                            : Math.max(start, Math.min(contentY, Math.max(start, end)))
+                        y = item ? Logic.anchoredY(item.y, anchorOffset, top, bottom)
+                            : Math.max(top, Math.min(contentY, Math.max(top, bottom)))
                     }
                     if (Math.abs(y - contentY) < 0.01) return
                     pinning = true
                     contentY = y
-                    anchoredAt = y
                     pinning = false
                 }
-                onContentYChanged: capture()
-                onMovementEnded: capture()
-                onFlickEnded: capture()
+                onContentYChanged: if (userMoving) capture()
+                // a row is placed inside qt's walk over them (layoutVisibleItems),
+                // and a scroll frees the rows it takes out of view, even the
+                // one being placed: what moves the anchor is followed after
+                // the layout, before its frame is drawn.
+                property bool astray: false
+                Connections {
+                    target: list.Window.window
+                    enabled: list.astray
+                    function onAfterAnimating(): void { list.repin() }
+                }
                 onContentHeightChanged: repin()
                 onOriginYChanged: repin()
                 onHeightChanged: {
@@ -745,7 +760,7 @@ PanelWindow {
                     required property int eid
                     required property int index
                     readonly property var modelData: center.byId[eid] ?? null
-                    onYChanged: if (eid === list.anchorId) list.repin()
+                    onYChanged: if (eid === list.anchorId) list.astray = true
                     readonly property var place: center.places[eid] ?? Logic.plainPlace
                     readonly property var slot: place.slot
                     readonly property bool shown: slot.shown

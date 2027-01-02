@@ -589,9 +589,14 @@ if (import.meta.vitest) {
       model: faux.getModel(),
       sessionManager: manager,
     });
-    await session.bindExtensions({});
-    // let a zero grace elapse; longer ones are what the test is about.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (!startupGraceMs)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await session.bindExtensions({});
+      if (!startupGraceMs) await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
     /** the runtime emits shutdown before disposing; watchers must not outlive it. */
     const close = async () => {
       await session.extensionRunner.emit({
@@ -624,6 +629,20 @@ if (import.meta.vitest) {
       sentAt: sentAt.toISOString(),
       text,
     });
+  }
+
+  async function postAndWait(...args: Parameters<typeof post>) {
+    const [config, to] = args;
+    const changed = new Set<string>();
+    const watcher = fs.watch(mailboxDir(config.queueDir, to), (_, name) => {
+      if (name) changed.add(name);
+    });
+    try {
+      const file = path.basename(post(...args));
+      await eventually(() => expect(changed).toContain(file));
+    } finally {
+      watcher.close();
+    }
   }
 
   const textOf = (message: { content?: unknown }): string =>
@@ -738,9 +757,12 @@ if (import.meta.vitest) {
       const seen: string[] = [];
       faux.setResponses([
         async () => {
-          post(config, target.getSessionId(), "also check the tests");
           // the watcher fires while busy; mail must wait for the boundary.
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          await postAndWait(
+            config,
+            target.getSessionId(),
+            "also check the tests",
+          );
           expect(session.agent.hasQueuedMessages()).toBe(false);
           return fauxAssistantMessage(fauxToolCall("missing_tool", {}), {
             stopReason: "toolUse",
@@ -775,8 +797,7 @@ if (import.meta.vitest) {
       const seen: string[] = [];
       faux.setResponses([
         async () => {
-          post(config, target.getSessionId(), "are you there?");
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          await postAndWait(config, target.getSessionId(), "are you there?");
           return fauxAssistantMessage("", {
             stopReason: "error",
             errorMessage: "provider down",
@@ -820,7 +841,7 @@ if (import.meta.vitest) {
             (pi) =>
               pi.on(
                 "agent_settled",
-                () => new Promise((r) => setTimeout(r, 50)),
+                () => new Promise<void>((resolve) => setImmediate(resolve)),
               ),
           ],
         );
@@ -828,8 +849,12 @@ if (import.meta.vitest) {
           async () => {
             const now = Date.now();
             post(config, target.getSessionId(), "first", new Date(now));
-            post(config, target.getSessionId(), "second", new Date(now + 1));
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            await postAndWait(
+              config,
+              target.getSessionId(),
+              "second",
+              new Date(now + 1),
+            );
             await session.prompt("queued by the user", {
               streamingBehavior: "steer",
             });
@@ -842,7 +867,9 @@ if (import.meta.vitest) {
         try {
           await session.prompt("start");
           await session.waitForIdle();
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          await eventually(() =>
+            expect(agentEntries()).toEqual(["first", "second"]),
+          );
           if (action === "reload") await session.reload();
           if (action !== "edit") {
             // the user stopped the run: show the mail, don't act on it.
@@ -851,12 +878,14 @@ if (import.meta.vitest) {
             await session.prompt("carry on");
           }
           await session.waitForIdle();
-          await new Promise((resolve) => setTimeout(resolve, 150));
-          await session.waitForIdle();
+          await eventually(() =>
+            expect(
+              fs.readdirSync(
+                mailboxDir(config.queueDir, target.getSessionId()),
+              ),
+            ).toEqual([]),
+          );
           expect(agentEntries()).toEqual(["first", "second"]);
-          expect(
-            fs.readdirSync(mailboxDir(config.queueDir, target.getSessionId())),
-          ).toEqual([]);
         } finally {
           await close();
         }
@@ -884,9 +913,7 @@ if (import.meta.vitest) {
         const now = Date.now();
         post(config, target.getSessionId(), "first", new Date(now));
         post(config, target.getSessionId(), "second", new Date(now + 1));
-        await eventually(() => expect(agentEntries()).toHaveLength(2));
-        await session.waitForIdle();
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await eventually(() => expect(faux.state.callCount).toBe(2));
         await session.waitForIdle();
         expect(agentEntries()).toEqual(["first", "second"]);
         expect(faux.state.callCount).toBe(2);
@@ -932,15 +959,13 @@ if (import.meta.vitest) {
         const cwd = path.join(root, "work");
         const config = { queueDir: path.join(root, "queue"), sessionsDirs: [] };
         const target = SessionManager.inMemory(cwd);
-        let releaseSettle: (() => void) | undefined;
         let settles = 0;
         // pi defers runs started from settle handlers; mail landing then is
         // sent once from settle and again by the watcher unless tracked.
         const slowSettle = (pi: ExtensionAPI) =>
           pi.on("agent_settled", async () => {
             if (settles++ > 0) return;
-            post(config, target.getSessionId(), "mid-settle");
-            await new Promise<void>((resolve) => (releaseSettle = resolve));
+            await postAndWait(config, target.getSessionId(), "mid-settle");
           });
         const { session, faux, close, agentEntries } = await receiver(
           root,
@@ -954,14 +979,10 @@ if (import.meta.vitest) {
           [1, 2, 3, 4].map(() => () => fauxAssistantMessage("ok")),
         );
         try {
-          const run = session.prompt("start");
-          await eventually(() => expect(releaseSettle).toBeDefined());
-          await new Promise((resolve) => setTimeout(resolve, 200));
-          releaseSettle!();
-          await run;
+          await session.prompt("start");
+          await eventually(() => expect(faux.state.callCount).toBe(2));
           await session.waitForIdle();
-          await new Promise((resolve) => setTimeout(resolve, 200));
-          await session.waitForIdle();
+          expect(faux.state.callCount).toBe(2);
           expect(agentEntries()).toEqual(["mid-settle"]);
         } finally {
           await close();
@@ -983,8 +1004,7 @@ if (import.meta.vitest) {
         const slowSettle = (pi: ExtensionAPI) =>
           pi.on("agent_settled", async () => {
             if (settles++ > 0) return;
-            post(config, target.getSessionId(), "while stopping");
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            await postAndWait(config, target.getSessionId(), "while stopping");
           });
         const { session, faux, close, agentEntries } = await receiver(
           root,
@@ -1003,10 +1023,10 @@ if (import.meta.vitest) {
         ]);
         try {
           await session.prompt("start");
+          await eventually(() =>
+            expect(agentEntries()).toEqual(["while stopping"]),
+          );
           await session.waitForIdle();
-          await new Promise((resolve) => setTimeout(resolve, 100));
-          await session.waitForIdle();
-          expect(agentEntries()).toEqual(["while stopping"]);
           expect(faux.state.callCount).toBe(1);
         } finally {
           await close();
@@ -1043,10 +1063,10 @@ if (import.meta.vitest) {
       ]);
       try {
         await session.prompt("start");
+        await eventually(() =>
+          expect(agentEntries()).toEqual(["queued behind next"]),
+        );
         await session.waitForIdle();
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        await session.waitForIdle();
-        expect(agentEntries()).toEqual(["queued behind next"]);
         expect(faux.state.callCount).toBe(2);
       } finally {
         await close();
@@ -1072,13 +1092,18 @@ if (import.meta.vitest) {
           // after which more mail arrives.
           (pi) => {
             pi.on("session_start", async () => {
-              post(config, target.getSessionId(), "during startup");
-              await new Promise((resolve) => setTimeout(resolve, 100));
+              await postAndWait(
+                config,
+                target.getSessionId(),
+                "during startup",
+              );
             });
             pi.on("resources_discover", async () => {
-              await new Promise((resolve) => setTimeout(resolve, 100));
-              post(config, target.getSessionId(), "during discovery");
-              await new Promise((resolve) => setTimeout(resolve, 100));
+              await postAndWait(
+                config,
+                target.getSessionId(),
+                "during discovery",
+              );
             });
           },
         ],

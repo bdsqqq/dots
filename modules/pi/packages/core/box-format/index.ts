@@ -79,14 +79,23 @@ export function windowedResult(
       if (width <= 0) return [];
       if (cached?.width === width) return cached.rows;
 
-      const lines = source.split("\n").map(toLine);
+      // a CR left in the line would wrap into a row of its own. bash drops the
+      // final newline, so CRLF output can end in a lone CR; without another
+      // CRLF, that CR may as well be a progress line.
+      const crlf = source.includes("\r\n");
+      const lines = (crlf ? source.replace(/\r$/, "") : source)
+        .split(/\r?\n/)
+        .map(toLine);
       const gutterWidth = lines.reduce(
         (max, { gutter = "" }) => Math.max(max, gutter.length),
         0,
       );
       const textWidth = Math.max(1, width - (gutterWidth && gutterWidth + 3));
       const rows = lines.flatMap(({ text, gutter = "" }) => {
-        const wrapped = text ? new Text(text, 0, 0).render(textWidth) : [""];
+        // `Text` renders a blank line as no rows at all.
+        const wrapped = text.trim()
+          ? new Text(text, 0, 0).render(textWidth)
+          : [""];
         if (!gutterWidth) return wrapped;
         return wrapped.map(
           (row, i) =>

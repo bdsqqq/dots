@@ -719,9 +719,16 @@ export function createBashTool(
     renderResult(result: any, options: any, theme: any) {
       const content = result.content?.[0];
       let text: string = content?.type === "text" ? content.text : "";
-      // strip `$ command\n\n` prefix — renderCall already shows it
-      if (text.startsWith("$ ")) {
-        const sep = text.indexOf("\n\n");
+      // strip `$ command\n\n` prefix — renderCall already shows it.
+      // a timeout reports bare output, so there is no prefix to strip.
+      const { command, process } = result.details ?? {};
+      if (text.startsWith("$ ") && process?.status !== "timed_out") {
+        // a blank line inside the command does not end the prefix.
+        const skip =
+          command?.includes("\n\n") && text.startsWith(`$ ${command}\n\n`)
+            ? `$ ${command}`.length
+            : 0;
+        const sep = text.indexOf("\n\n", skip);
         if (sep !== -1) text = text.slice(sep + 2);
       }
       if (!text || text === "(no output)") {

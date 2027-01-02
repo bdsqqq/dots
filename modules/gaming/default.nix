@@ -15,6 +15,15 @@ let
     else
       "${prismHome}/.local/share/PrismLauncher";
 
+  # minecraft 26.3 aborts under XWayland, where SDL puts it because niri lacks
+  # fifo-v1: https://github.com/IrisShaders/Iris/issues/3345
+  # naming wayland first skips that check; x11 stays as the fallback. games
+  # inherit this from prism, and a value set in the session or on an instance wins.
+  # drop it once no instance runs 26.3; 26.4 reportedly has the fix (MC-311954).
+  prismlauncher = pkgs.prismlauncher.overrideAttrs (old: {
+    qtWrapperArgs = old.qtWrapperArgs ++ [ "--set-default" "SDL_VIDEO_DRIVER" "wayland,x11" ];
+  });
+
   # the script body lives in steam-gamescope.sh; steam comes from the system
   # (jovian's wrapper), the rest is pinned here.
   steam-gamescope = pkgs.writeShellApplication {
@@ -30,7 +39,7 @@ lib.mkMerge [
   {
   home-manager.users.bdsqqq = { lib, pkgs, ... }: {
     home.packages =
-      lib.optionals isLinux [ pkgs.prismlauncher steam-gamescope pkgs.gamescope ];
+      lib.optionals isLinux [ prismlauncher steam-gamescope pkgs.gamescope ];
 
     # same desktop id as the system entry, so launchers open steam through
     # gamescope. steam is single-instance: quit a plain steam first.
