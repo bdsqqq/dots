@@ -25,6 +25,10 @@
 // @prop progress - materialize, 0..1 (default 1): lens, highlights, rim,
 //   shadow and free veil ramp from none; attached seams stay black and a null
 //   backdrop draws the black face regardless (GlassMotion.qml)
+// @prop byNiri - let niri draw it where it can, behind the window and with
+//   nothing of a capture's lag (NiriGlass.qml, which says where that works).
+//   `backdrop` isn't read then. false (default): always drawn here
+// @prop drawnByNiri - read-only: niri draws it
 
 import QtQuick
 import "FrameLogic.js" as Logic
@@ -40,6 +44,8 @@ ShaderEffect {
     property var pour: null
     property real merge: 0
     property real progress: 1
+    property bool byNiri: false
+    readonly property bool drawnByNiri: niri.item?.supported ?? false
 
     readonly property real spill: spec.spill
     readonly property var packed: Logic.packShapes(shapes ?? (metrics ? [{
@@ -54,7 +60,8 @@ ShaderEffect {
 
     // shader inputs, named as in liquidglass.frag
     readonly property size size: Qt.size(width, height)
-    readonly property real count: packed.count
+    // none: niri draws them.
+    readonly property real count: drawnByNiri ? 0 : packed.count
     readonly property vector4d rect0: slot(packed.rects[0])
     readonly property vector4d rect1: slot(packed.rects[1])
     readonly property vector4d rect2: slot(packed.rects[2])
@@ -107,6 +114,28 @@ ShaderEffect {
     // Qt keeps a shader by its url for as long as the process lives, hot reloads
     // included: a new uniform needs a new fragment here, or the old shader draws on.
     fragmentShader: Qt.resolvedUrl("shaders/liquidglass.frag.qsb#lean")
+
+    Loader {
+        id: niri
+        anchors.fill: parent
+        active: root.byNiri
+        source: active ? Qt.resolvedUrl("NiriGlass.qml") : ""
+        onLoaded: item.values = Qt.binding(() => root.width > 0 && root.height > 0 ? Logic.niriLens({
+            width: root.width,
+            height: root.height,
+            packed: root.packed,
+            merge: root.merge,
+            progress: root.progress,
+            tint: root.resolvedTint,
+            pour: root.pour ? [
+                [root.pourDrop.x, root.pourDrop.y, root.pourDrop.z, root.pourDrop.w],
+                [root.pourNeck.x, root.pourNeck.y, root.pourNeck.z, root.pourNeck.w],
+                [root.pourFrom.x, root.pourFrom.y, root.pourFrom.z]
+            ] : null,
+            spec: root.spec,
+            light: [root.light.x, root.light.y]
+        }) : [])
+    }
 
     // something to bind the sampler to when there's no snapshot; the shader
     // ignores it (hasBackdrop = 0).

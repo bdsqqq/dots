@@ -67,6 +67,7 @@ TestCase {
 
     function init() {
         Quickshell.captures = true
+        Quickshell.glass = false
         Quickshell.run = wpctl
         use(sinkType.createObject(test))
         shell = shellType.createObject(test)
@@ -144,6 +145,56 @@ TestCase {
         wait(30)
     }
     function rest() { tryCompare(Design.Motion, "active", 0, 3000) }
+
+    function pieces() {
+        const glass = find(osd(), i => "byNiri" in i)
+        const loader = find(glass, i => String(i.source ?? "").endsWith("NiriGlass.qml"))
+        return { glass: glass, niri: loader.item.glass, capture: find(host.contentItem, i => "copyBounds" in i) }
+    }
+    function test_niri_draws_the_glass() {
+        Quickshell.captures = false
+        Quickshell.glass = true
+        button(0.5)
+        verify(host.revealed, "waits for no capture")
+        const { glass, niri, capture } = pieces()
+        for (let i = 0; i < 80; i++) {
+            verify(!capture.mapped, "never captures")
+            compare(glass.count, 0, "not drawn here too")
+            compare(niri.values.length, 112)
+            fuzzyCompare(niri.values[14], host.contentItem && osd().progress, 1e-6)
+            compare(niri.width, glass.width)
+            wait(4)
+        }
+        fuzzyCompare(osd().progress, 1, 0.01)
+        const r = osd().outline.rect
+        compare(niri.values.slice(4, 7), [r.width + 36, r.height + 36, 1])
+        compare(niri.values.slice(16, 20), [18, 18, r.width, r.height])
+        compare(niri.values.slice(36, 40), [12, 12, 12, 12])
+        const at = niri.mapToItem(host.contentItem, 0, 0)
+        compare([at.x, at.y], [r.x - 18, r.y - 18])
+
+        // it opens, and the glass with it.
+        press(0.5)
+        rest()
+        compare(niri.values[18], osd().outline.rect.width)
+        verify(niri.values[18] > r.width)
+        lift(0.5)
+        tryVerify(() => !host.visible, 4000)
+    }
+    function test_an_older_niri_doesnt() {
+        Quickshell.captures = false
+        button(0.5)
+        const { glass, niri, capture } = pieces()
+        verify(capture.mapped)
+        verify(!niri.supported)
+        verify(!host.revealed, "waits for a capture")
+        compare(glass.count, 1)
+        capture.landed = true
+        verify(host.revealed)
+        rest()
+        fuzzyCompare(osd().progress, 1, 0.01)
+        compare(glass.rect0, Qt.vector4d(18, 18, osd().outline.rect.width, osd().outline.rect.height))
+    }
 
     function test_a_press_during_a_drag() {
         button(0.3)

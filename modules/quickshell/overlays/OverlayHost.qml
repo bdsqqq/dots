@@ -9,6 +9,8 @@
 // last finger or pointer on it, never under one.
 // glass OSDs refract a snapshot of the screen taken as the host maps, before
 // the OSD paints (the capture would include it otherwise; ../docs/DESIGN.md).
+// where niri draws the glass itself (../primitives/NiriGlass.qml) nothing is
+// captured, and it reveals at once.
 // once revealed the glass materializes (GlassMotion drives the osd's
 // `progress`); its timeout dematerializes it with input already dropped, and
 // only then unloads, so texture and window stay up while it settles. a black
@@ -95,10 +97,17 @@ PanelWindow {
     // hidden until the first frame lands, or GlassBackdrop's deadline passes
     // and it shows the black face until one does.
     // the host covers the whole output, so its origin is the output's.
+    readonly property bool drawnByNiri: niriGlass.item?.supported ?? false
+    readonly property bool revealed: drawnByNiri ? visible : backdrop.revealed
+    onRevealedChanged: materialize()
+    Loader {
+        id: niriGlass
+        source: Qt.resolvedUrl("../primitives/NiriGlass.qml")
+    }
     Primitives.GlassBackdrop {
         id: backdrop
         screen: root.screen
-        mapped: root.visible
+        mapped: root.visible && !root.drawnByNiri
         // no captures while the osd is faded out.
         active: motion.progress > 0
         // a 180° turn puts the same showing in the opposite corner.
@@ -144,17 +153,12 @@ PanelWindow {
 
     // materialize on reveal; a timed-out (black) showing skips the ramp.
     function materialize(): void {
-        if (!backdrop.revealed || !osdLoader.item || closing) return
+        if (!revealed || !osdLoader.item || closing) return
         motion.shown = true
         // timed out and still black: no ramp. a live frame that landed late
         // restores the texture without clearing timedOut, and then a retrigger
         // mid-dismiss reverses the spring like any other showing.
-        if (backdrop.timedOut && !backdrop.texture) motion.snap(1)
-    }
-
-    Connections {
-        target: backdrop
-        function onRevealedChanged(): void { root.materialize() }
+        if (!drawnByNiri && backdrop.timedOut && !backdrop.texture) motion.snap(1)
     }
 
     Item {
@@ -178,7 +182,7 @@ PanelWindow {
     Loader {
         id: osdLoader
         anchors.fill: parent
-        visible: backdrop.revealed
+        visible: root.revealed
         enabled: visible && motion.progress > 0 && !root.closing
         active: false
         sourceComponent: null
