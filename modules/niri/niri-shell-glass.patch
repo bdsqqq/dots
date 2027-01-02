@@ -767,7 +767,7 @@
          gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut current_fbo as *mut _);
 --- /dev/null
 +++ b/src/render_helpers/glass_timer.rs
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,577 @@
 +//! How long the GPU takes for the shell's glass. Off unless someone wants to know:
 +//!
 +//! `touch $XDG_RUNTIME_DIR/niri-glass-time`
@@ -799,9 +799,19 @@
 +
 +pub struct Started(Query);
 +
++/// What was done in a time.
++#[derive(Debug, Clone, Copy)]
++pub struct Done {
++    pub work: Work,
++    pub pixels: u64,
++    /// Whether the lens is of shapes that meet, which refract much more around them than a box does.
++    /// Never true for a copy, as its lenses come with it.
++    pub meet: bool,
++}
++
 +struct Measured {
 +    frame: u64,
-+    work: Work,
++    done: Done,
 +    from: Query,
 +    to: Query,
 +}
@@ -822,6 +832,8 @@
 +struct Spent {
 +    /// Nanoseconds of copies and of lenses.
 +    work: [u64; 2],
++    pixels: [u64; 2],
++    meet: bool,
 +    /// Some of it is not known.
 +    is_spoiled: bool,
 +}
@@ -895,7 +907,7 @@
 +        started
 +    }
 +
-+    pub fn end(&self, frame: &mut GlesFrame<'_, '_>, started: Option<Started>, work: Work) {
++    pub fn end(&self, frame: &mut GlesFrame<'_, '_>, started: Option<Started>, done: Done) {
 +        let Some(Started(from)) = started else {
 +            return;
 +        };
@@ -908,7 +920,7 @@
 +        };
 +        state.pending.push_back(Measured {
 +            frame: state.current,
-+            work,
++            done,
 +            from,
 +            to,
 +        });
@@ -916,7 +928,7 @@
 +        let now = Instant::now();
 +        if now - *state.since.get_or_insert(now) >= PERIOD {
 +            state.since = Some(now);
-+            if let Some(line) = line(&state.take_whole()) {
++            for line in lines(&state.take_whole()) {
 +                info!("shell glass: {line}");
 +                #[cfg(test)]
 +                LINES.with_borrow_mut(|lines| lines.push(line));
@@ -1040,8 +1052,11 @@
 +        }
 +        for (measured, [from, to]) in done {
 +            let spent = self.frames.entry(measured.frame).or_default();
++            let Done { work, pixels, meet } = measured.done;
++            spent.pixels[work as usize] += pixels;
++            spent.meet |= meet;
 +            match u64::try_from(to - from) {
-+                Ok(time) => spent.work[measured.work as usize] += time,
++                Ok(time) => spent.work[work as usize] += time,
 +                Err(_) => spent.is_spoiled = true,
 +            }
 +            self.unused.extend([measured.from, measured.to]);
@@ -1076,13 +1091,15 @@
 +    }
 +
 +    /// The frames of which everything is known by now. The others stay for later.
-+    fn take_whole(&mut self) -> Vec<[u64; 2]> {
++    fn take_whole(&mut self) -> Vec<Spent> {
 +        let pending = self.pending.front().map(|measured| measured.frame);
 +        let first_open = pending.map_or(self.current, |frame| frame.min(self.current));
 +        let open = self.frames.split_off(&first_open);
 +        let whole = std::mem::replace(&mut self.frames, open);
-+        let whole = whole.into_values().filter(|spent| !spent.is_spoiled);
-+        whole.map(|spent| spent.work).collect()
++        whole
++            .into_values()
++            .filter(|spent| !spent.is_spoiled)
++            .collect()
 +    }
 +
 +    fn reset(&mut self) {
@@ -1093,22 +1110,37 @@
 +    }
 +}
 +
-+fn line(frames: &[[u64; 2]]) -> Option<String> {
++/// Frames with shapes that meet have a line of their own.
++fn lines(frames: &[Spent]) -> Vec<String> {
++    let of = |meet, name| {
++        let frames = frames.iter().filter(|spent| spent.meet == meet);
++        line(&frames.collect::<Vec<_>>(), name)
++    };
++    let all = [of(false, "boxes"), of(true, "shapes that meet")];
++    all.into_iter().flatten().collect()
++}
++
++fn line(frames: &[&Spent], name: &str) -> Option<String> {
 +    let count = frames.len();
 +    if count == 0 {
 +        return None;
 +    }
 +    let ms = |ns: u64| ns as f64 / 1e6;
-+    let mean = |work: Work| ms(frames.iter().map(|f| f[work as usize]).sum()) / count as f64;
-+    let mut totals: Vec<u64> = frames.iter().map(|[copy, lens]| copy + lens).collect();
++    let mean = |work: Work| ms(frames.iter().map(|f| f.work[work as usize]).sum()) / count as f64;
++    let pixels =
++        |work: Work| frames.iter().map(|f| f.pixels[work as usize]).sum::<u64>() / count as u64;
++    let mut totals: Vec<u64> = frames.iter().map(|f| f.work.iter().sum()).collect();
 +    totals.sort_unstable();
 +    Some(format!(
-+        "{count} frames, ms per frame: copy {:.3} lens {:.3} both {:.3} 95% {:.3} most {:.3}",
++        "{count} frames of {name}, ms per frame: copy {:.3} lens {:.3} both {:.3} 95% {:.3} \
++         most {:.3}, px per frame: copied {} drawn {}",
 +        mean(Work::Copy),
 +        mean(Work::Lens),
 +        mean(Work::Copy) + mean(Work::Lens),
 +        ms(totals[(count * 95).div_ceil(100) - 1]),
 +        ms(totals[count - 1]),
++        pixels(Work::Copy),
++        pixels(Work::Lens),
 +    ))
 +}
 +
@@ -1129,7 +1161,11 @@
 +        if can {
 +            state.pending.push_back(Measured {
 +                frame,
-+                work,
++                done: Done {
++                    work,
++                    pixels: 10,
++                    meet: false,
++                },
 +                from: 0,
 +                to: 0,
 +            });
@@ -1137,12 +1173,32 @@
 +        can
 +    }
 +
++    fn whole(state: &mut State) -> Vec<[u64; 2]> {
++        state.take_whole().iter().map(|spent| spent.work).collect()
++    }
++
 +    #[test]
 +    fn a_line_is_about_whole_frames() {
-+        assert_eq!(line(&[]), None);
++        assert_eq!(lines(&[]), [""; 0]);
++        let spent = |work, pixels, meet| Spent {
++            work,
++            pixels,
++            meet,
++            is_spoiled: false,
++        };
++        let frames = [
++            spent([1_000_000, 500_000], [40, 10], false),
++            spent([3_000_000, 0], [900, 30], true),
++            spent([0, 500_000], [0, 20], false),
++        ];
 +        assert_eq!(
-+            line(&[[1_000_000, 500_000], [0, 500_000]]).unwrap(),
-+            "2 frames, ms per frame: copy 0.500 lens 0.500 both 1.000 95% 1.500 most 1.500"
++            lines(&frames),
++            [
++                "2 frames of boxes, ms per frame: copy 0.500 lens 0.500 both 1.000 95% 1.500 \
++                 most 1.500, px per frame: copied 20 drawn 15",
++                "1 frames of shapes that meet, ms per frame: copy 3.000 lens 0.000 both 3.000 \
++                 95% 3.000 most 3.000, px per frame: copied 900 drawn 30",
++            ]
 +        );
 +    }
 +
@@ -1152,12 +1208,12 @@
 +        // 1 ms is known when the report is due, 2 ms more come after it.
 +        assert!(work(&mut state, 1, Work::Copy, None));
 +        assert!(work(&mut state, 1, Work::Lens, Some([0, MS])));
-+        assert_eq!(state.take_whole(), [[0; 2]; 0], "it is still drawn");
++        assert_eq!(whole(&mut state), [[0; 2]; 0], "it is still drawn");
 +        assert!(work(&mut state, 2, Work::Copy, None));
-+        assert_eq!(state.take_whole(), [[0; 2]; 0], "the GPU isn't done");
++        assert_eq!(whole(&mut state), [[0; 2]; 0], "the GPU isn't done");
 +        assert!(work(&mut state, 3, Work::Copy, Some([MS, 3 * MS])));
-+        assert_eq!(state.take_whole(), [[1_000_000, 2_000_000], [2_000_000, 0]]);
-+        assert_eq!(state.take_whole(), [[0; 2]; 0], "only once");
++        assert_eq!(whole(&mut state), [[1_000_000, 2_000_000], [2_000_000, 0]]);
++        assert_eq!(whole(&mut state), [[0; 2]; 0], "only once");
 +    }
 +
 +    #[test]
@@ -1171,13 +1227,13 @@
 +        let mut results = [Some([0, 900 * MS]), None].into_iter();
 +        state.start(4, |_| results.next().unwrap(), || true);
 +        assert!(state.pending.is_empty());
-+        assert_eq!(state.take_whole(), [[1_000_000, 0]], "only the first");
++        assert_eq!(whole(&mut state), [[1_000_000, 0]], "only the first");
 +
 +        // A clock that runs backwards isn't 0 ms.
 +        work(&mut state, 5, Work::Copy, None);
 +        work(&mut state, 6, Work::Copy, Some([MS, 0]));
 +        work(&mut state, 7, Work::Copy, Some([0, MS]));
-+        assert_eq!(state.take_whole(), [[1_000_000, 0]]);
++        assert_eq!(whole(&mut state), [[1_000_000, 0]]);
 +    }
 +
 +    #[test]
@@ -1194,7 +1250,7 @@
 +        assert!(!work(&mut state, 1999, Work::Lens, Some([0, MS])));
 +        assert!(work(&mut state, 2000, Work::Lens, None));
 +        work(&mut state, 2001, Work::Lens, Some([0, MS]));
-+        assert_eq!(state.take_whole(), [[0, 1_000_000]], "without the first");
++        assert_eq!(whole(&mut state), [[0, 1_000_000]], "without the first");
 +    }
 +
 +    fn timer(switch: &Path) -> GlassTimer {
@@ -1341,7 +1397,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shaders/glass-shade.glsl
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,165 @@
 +// glass-shade.glsl
 +// the glass itself, over `bgAt`, which whoever includes this defines: shadow,
 +// veil, refraction, contact, glare, rim and edge light.
@@ -1353,6 +1409,7 @@
 +
 +// soft drop shadow plus a tight dark contour hugging the edge
 +float shadowAt(vec2 p) {
++    if (shadow <= 0.0) return 0.0;
 +    float d1 = mapAll(p - shadowOffset);
 +    float s1 = 1.0 - smoothstep(-shadowRadius * 0.45, shadowRadius, d1);
 +    float d0 = mapAll(p);
@@ -1400,15 +1457,25 @@
 +    return attached ? v : v * m;
 +}
 +
++// this deep the glass is flat: no bevel is wider than bevel.x, and the glare
++// and the rim are gone. a bit deeper than where shade last asks for a slope, as
++// a blended bevel can come out a rounding error wider.
++float flatFrom() {
++    return max(max(bevel.x, 1.0), glareRadius * 3.0) + 2.01;
++}
++
 +// shade's bevel math is mirrored by bevelSample in ../frame.test.ts, which
 +// pins it smooth across a merged join; change them together.
 +vec3 shade(vec2 p, float dU, float v, float m) {
 +    float dIn = max(-dU, 0.0);
-+    float w = bevelAt(p);
++    // most of a panel: one sample, under the contact shade and the veil. the rest
++    // would come to the same there, so nothing shows where it starts.
++    bool isFlat = dIn >= flatFrom();
++    float w = isFlat ? 1.0 : bevelAt(p);
 +    float thickness = bevel.z * w;
 +
 +    vec2 n2 = vec2(0.0);
-+    if (dIn < max(w, glareRadius * 3.0) + 2.0) {
++    if (!isFlat && dIn < max(w, glareRadius * 3.0) + 2.0) {
 +        vec2 gr = grad(p);
 +        float gl = length(gr);
 +        if (gl > 1e-6) n2 = gr / gl;    // outward 2d normal
@@ -1431,9 +1498,11 @@
 +
 +    // snell: the ray bends inward; past the middle it samples the far side,
 +    // which is the mirrored rim
-+    vec3 I = vec3(0.0, 0.0, -1.0);
-+    vec3 R0 = refract(I, N, 1.0 / ior);
-+    vec2 d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction * m;
++    vec2 d0 = vec2(0.0);
++    if (!isFlat) {
++        vec3 R0 = refract(vec3(0.0, 0.0, -1.0), N, 1.0 / ior);
++        d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction * m;
++    }
 +
 +    vec3 raw = bgAt(p + d0);
 +    vec3 c = raw;
@@ -1443,14 +1512,14 @@
 +    float cosT = clamp(N.z, 0.0, 1.0);
 +    float F = F0 + (1.0 - F0) * pow(1.0 - cosT, 3.0);
 +    float fa = clamp(F * fresnel * m, 0.0, 1.0);
-+    if (fa > 0.002) {
++    if (!isFlat && fa > 0.002) {
 +        vec3 env = bgAt(p + n2 * (dIn * 1.6 + w * 0.35));
 +        c = mix(c, env, fa);
 +    }
 +
 +    // contact shade refracted into the bevel: a thin darker ring at the edge
 +    if (contact > 0.001) {
-+        float dS = mapAll(p + d0);
++        float dS = isFlat ? dU : mapAll(p + d0);
 +        float band = max(shadowRadius * 0.16, 2.0);
 +        float cs = dS < 0.0 ? exp(dS / band) : 1.0 - smoothstep(0.0, shadowRadius * 0.5, dS);
 +        cs = max(cs, exp(-dIn / max(band * 0.55, 1.2)) * 0.85);
@@ -1469,6 +1538,7 @@
 +    // a null source), then darken. a stained bevel stays black over white.
 +    float lift = hasBackdrop > 0.5 ? tintVeil.z * (1.0 - v) * m : 0.0;
 +    c = mix(clamp(c, 0.0, 1.0), vec3(1.0), lift) * (1.0 - v);
++    if (isFlat) return clamp(c, 0.0, 1.0);
 +
 +    // last, a white 1px inner rim: brightest top-left and along the bottom,
 +    // quiet on the sides, mostly hidden by a dark veil. no wallpaper in it.
@@ -1495,7 +1565,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shaders/glass-shape.glsl
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,123 @@
 +// glass-shape.glsl
 +// the glass outline: shapes, their merge and the pour as one field, its slope
 +// and the bevel width along it.
@@ -1593,6 +1663,7 @@
 +// is (softmin over 4px), so it doesn't jump where merged shapes meet.
 +// glass.ts's blendBevel.
 +float bevelAt(vec2 p) {
++    if (count < 1.5) return max(bevelOf(rect0), 1.0);
 +    float d[5];
 +    float b[5];
 +    d[0] = sdShape(p, rect0, radii0); b[0] = bevelOf(rect0);
@@ -1809,7 +1880,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,985 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -1842,7 +1913,7 @@
 +use smithay::wayland::shell::wlr_layer::Layer;
 +
 +use super::framebuffer_effect::blit_framebuffer;
-+use super::glass_timer::{GlassTimer, Work};
++use super::glass_timer::{Done, GlassTimer, Work};
 +use super::renderer::AsGlesFrame as _;
 +use super::shaders::Shaders;
 +use super::window_controls::{to_texture, visible};
@@ -1889,6 +1960,10 @@
 +                "#include \"glass-shade.glsl\"",
 +                include_str!("shaders/glass-shade.glsl"),
 +            );
++        #[cfg(test)]
++        let source = CHANGE_SHADER
++            .get()
++            .map_or(source.clone(), |change| change(source));
 +        renderer.with_context(|gl| unsafe {
 +            let program = link_program(gl, include_str!("shaders/edge_blur.vert"), &source)?;
 +            let uniform = |name: &CStr| gl.GetUniformLocation(program, name.as_ptr());
@@ -2093,12 +2168,11 @@
 +            drawn.resize_with(lenses.len(), Default::default);
 +        }
 +
-+        let output = place.output();
 +        for (lens, drawn) in lenses.iter().zip(&mut *drawn).rev() {
 +            let Some((lens, geometry)) = seen(lens, &place) else {
 +                continue;
 +            };
-+            let area = copied(&lens, geometry, place.scale, output);
++            let area = copied(&lens, geometry, &place);
 +
 +            let own = lens.refracts_all_below() && frame.own_copies < MAX_OWN_COPIES;
 +            let shared = if own {
@@ -2247,21 +2321,34 @@
 +    /// How often an error was returned, if that never ends. 0 if it does.
 +    pub static ENDLESS_ERRORS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 +    pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++    /// How many pixels were copied, and drawn.
++    pub static PIXELS: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
++    /// For renderers that are made from now on.
++    pub static CHANGE_SHADER: std::cell::Cell<Option<fn(String) -> String>> =
++        const { std::cell::Cell::new(None) };
 +}
 +
 +/// What a lens refracts.
 +fn copied(
 +    lens: &Lens,
 +    geometry: Rectangle<i32, Physical>,
-+    scale: f64,
-+    output: Rectangle<i32, Physical>,
++    place: &SurfacePlace,
 +) -> Rectangle<i32, Physical> {
++    let output = place.output();
 +    #[cfg(test)]
 +    if COPY_ALL.get() {
 +        return output;
 +    }
-+    let reach = (f64::from(reach(lens)) * scale).ceil().min(65536.) as i32;
-+    let (from, to) = (geometry.loc, geometry.loc + geometry.size.to_point());
++    // Nothing is looked up for the shadow around a box. Where shapes that meet end isn't as simple.
++    let glass = plain_box(lens)
++        .and_then(|[x, y, w, h]| {
++            let glass = placed(lens, [x - 1., y - 1., w + 2., h + 2.], place);
++            let glass = glass.to_physical(place.scale).to_i32_up::<i32>();
++            glass.intersection(geometry)
++        })
++        .unwrap_or(geometry);
++    let reach = (f64::from(reach(lens)) * place.scale).ceil().min(65536.) as i32;
++    let (from, to) = (glass.loc, glass.loc + glass.size.to_point());
 +    let start = |at: i32| (at - reach).div_euclid(GRID) * GRID;
 +    let end = |at: i32| (at + reach + GRID - 1).div_euclid(GRID) * GRID;
 +    Rectangle::from_extremities((start(from.x), start(from.y)), (end(to.x), end(to.y)))
@@ -2269,32 +2356,55 @@
 +        .unwrap_or(geometry)
 +}
 +
-+/// How far from a pixel the shader looks for it, see glass-shade.glsl.
-+fn reach(lens: &Lens) -> f32 {
-+    let [bevel_max, bevel_share, bevel_depth, refraction] = lens.0[22];
-+    let ior = lens.0[25][0];
-+    let shortest = |rect: [f32; 4]| rect[2].min(rect[3]);
++fn shortest([_, _, w, h]: [f32; 4]) -> f32 {
++    w.min(h)
++}
++
++/// The widest bevel, and how far from the edge the shader still asks for a slope.
++fn bevel(lens: &Lens) -> (f32, f32) {
++    let [most, share, ..] = lens.0[22];
 +    let bevel = lens
 +        .shapes()
-+        .map(|(rect, _)| bevel_max.min(bevel_share * shortest(rect)))
++        .map(|(rect, _)| most.min(share * shortest(rect)))
 +        .fold(1., f32::max);
++    (bevel, bevel.max(lens.0[26][0] * 3.) + 2.)
++}
 +
-+    // It looks along the slope of the field as far from the edge as this, by the depth over the slope.
-+    let deepest = bevel.max(lens.0[26][0] * 3.) + 2.;
-+    // A single box only has a weak slope in its middle. Shapes that meet have one where they do.
++/// The only shape, if that is a box without cuts and with a slope wherever the shader asks for one.
++fn plain_box(lens: &Lens) -> Option<[f32; 4]> {
 +    let mut shapes = lens.shapes();
-+    let is_plain = shapes.next().is_some_and(|(rect, radii)| {
-+        shortest(rect) / 2. >= deepest + 0.75 && radii.iter().all(|radius| *radius >= 0.)
-+    }) && shapes.next().is_none()
-+        && !lens.has_pour();
-+    let slope = if is_plain { 0.7 } else { 0.05 };
-+    let along_slope = deepest / slope * 1.6 + bevel * 0.35;
++    let (rect, radii) = shapes.next()?;
++    let is_plain = shapes.next().is_none()
++        && !lens.has_pour()
++        && radii.iter().all(|radius| *radius >= 0.)
++        && shortest(rect) / 2. >= bevel(lens).1 + 0.75;
++    is_plain.then_some(rect)
++}
 +
-+    // The steepest a ray can be after it, from the normal of an edge that is upright.
-+    let steepest = (ior * ior - 1.).sqrt();
-+    let refracted = steepest * bevel_depth * bevel * refraction;
++/// How far from the glass the shader looks at most, see `shade` in glass-shade.glsl.
++fn reach(lens: &Lens) -> f32 {
++    let (bevel, deepest) = bevel(lens);
++    let plain = plain_box(lens);
 +
-+    along_slope.max(refracted) + lens.blur() + 2.
++    // What is reflected is outward by 1.6 times the depth over the slope, and some of the bevel. A box
++    // has a slope of 0.7 at its diagonals and 1 elsewhere, and as much of the way is inside it as the
++    // pixel is deep. Where shapes meet there may be almost none, then the shader takes 0.05.
++    let way = if plain.is_some() {
++        1.6 / 0.7 - 1.
++    } else {
++        1.6 / 0.05
++    };
++    let reflected = deepest * way + bevel * 0.35;
++
++    // The steepest a ray can be after it, from the normal of an edge that is upright. In a box it goes
++    // toward the middle, and only past that to the other side.
++    let [_, _, depth, refraction] = lens.0[22];
++    let ior = lens.0[25][0];
++    let refracted = (ior * ior - 1.).sqrt() * depth * bevel * refraction;
++    let refracted = refracted - plain.map_or(0., |rect| shortest(rect) / 2.);
++
++    // And around that the blur, and the pixels that are mixed.
++    reflected.max(refracted) + lens.blur() + 3.
 +}
 +
 +/// Forgets the errors of others, unless there are always more, as without a context.
@@ -2363,6 +2473,8 @@
 +        "the renderer can't copy a framebuffer"
 +    );
 +    let on_screen = visible(frame, dst).context("nothing to copy")?;
++    #[cfg(test)]
++    PIXELS.set([PIXELS.get()[0] + pixels(&[on_screen]), PIXELS.get()[1]]);
 +
 +    let output_size = frame.output_size();
 +    let transform = frame.transformation();
@@ -2422,7 +2534,12 @@
 +            Ok(())
 +        })?
 +    });
-+    program.timer.end(frame, time, Work::Copy);
++    let done = Done {
++        work: Work::Copy,
++        pixels: pixels(&[on_screen]),
++        meet: false,
++    };
++    program.timer.end(frame, time, done);
 +    res?;
 +
 +    let whole = Rectangle::from_size(Size::from((1., 1.)));
@@ -2432,6 +2549,11 @@
 +        texture: Some(texture),
 +        to_tex: to_texture(whole, dst, on_screen, transform) * from_output,
 +    })
++}
++
++fn pixels(rects: &[Rectangle<i32, Physical>]) -> u64 {
++    let area = |rect: &Rectangle<i32, Physical>| rect.size.w as u64 * rect.size.h as u64;
++    rects.iter().map(area).sum()
 +}
 +
 +/// A frame in which something failed says nothing about the time it takes.
@@ -2462,6 +2584,12 @@
 +    ) -> anyhow::Result<()> {
 +        let program = program(frame).context("no shader")?;
 +        let texture = copy.and_then(|copy| copy.texture.as_ref());
++        if texture.is_none() {
++            // The copy failed, maybe in a frame before this one. Black takes less time than glass.
++            program.timer.discard(self.number);
++        }
++        #[cfg(test)]
++        PIXELS.set([PIXELS.get()[0], PIXELS.get()[1] + pixels(damage)]);
 +
 +        let corner = Vec2::new(dst.loc.x as f32, dst.loc.y as f32);
 +        let matrix = Mat3::from_cols_array(frame.projection()) * Mat3::from_translation(corner);
@@ -2516,7 +2644,12 @@
 +            ensure!(err == ffi::NO_ERROR, "error {err:#x} drawing");
 +            Ok(())
 +        });
-+        program.timer.end(frame, time, Work::Lens);
++        let done = Done {
++            work: Work::Lens,
++            pixels: pixels(damage),
++            meet: plain_box(self.lens).is_none(),
++        };
++        program.timer.end(frame, time, done);
 +        res?
 +    }
 +
@@ -2744,7 +2877,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1639 @@
+@@ -0,0 +1,1950 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -2792,7 +2925,7 @@
 +use crate::render_helpers::glass_timer::{LINES, SWITCH};
 +use crate::render_helpers::shaders::Shaders;
 +use crate::render_helpers::shell_glass::{
-+    COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_ALLOCATE, FAIL_TO_COPY,
++    CHANGE_SHADER, COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_ALLOCATE, FAIL_TO_COPY, PIXELS,
 +};
 +use crate::render_helpers::{copy_framebuffer, RenderCtx, RenderTarget};
 +
@@ -3971,7 +4104,11 @@
 +        FAIL_TO_COPY.set(fails);
 +        let mut screen = scene.screen();
 +        let start = std::time::Instant::now();
-+        while start.elapsed() < std::time::Duration::from_secs(4) {
++        let second = std::time::Duration::from_secs(1);
++        // A line that should come can take longer on a busy machine.
++        while start.elapsed() < second * 4
++            || !fails && LINES.with_borrow(Vec::is_empty) && start.elapsed() < second * 60
++        {
 +            for by in [10., 0.] {
 +                scene.set(&[pill(300. + by, 200.)]);
 +                scene.draw(&mut screen);
@@ -4055,7 +4192,8 @@
 +    let mut draw_for = |scene: &mut Scene, time: std::time::Duration| {
 +        let start = std::time::Instant::now();
 +        while start.elapsed() < time {
-+            by = if by == 0. { 10. } else { 0. };
++            // Far enough for another copy.
++            by = if by == 0. { 100. } else { 0. };
 +            scene.set(&[pill(300. + by, 200.)]);
 +            assert!(scene.draw(&mut screen).0);
 +        }
@@ -4106,7 +4244,7 @@
 +        let words: Vec<_> = line.split(' ').collect();
 +        let value = |name| {
 +            let at = words.iter().position(|word| *word == name).unwrap();
-+            words[at + 1].parse::<f64>().unwrap()
++            words[at + 1].trim_end_matches(',').parse::<f64>().unwrap()
 +        };
 +        assert!(words[0].parse::<usize>().unwrap() > 0, "{line}");
 +        assert!(value("copy") > 0. && value("lens") > 0., "{line}");
@@ -4383,4 +4521,310 @@
 +        let after = scene.draw(&mut screen).1;
 +        assert_same(&after, &plain, &format!("{part}"));
 +    }
++}
++
++/// Everything of the launcher on an output 800 high: where its glass is, its corners, and its drop.
++/// `deep` is how far it is pulled, in 100 px, and `morph` how much of the card it is. Its foot is
++/// `trail` px behind. As in droplet.ts and Launcher.qml.
++fn launcher(deep: f32, morph: f32, trail: f32) -> Lens {
++    let smooth = |t: f32| {
++        let t = t.clamp(0., 1.);
++        t * t * (3. - 2. * t)
++    };
++    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
++    let d = deep * 100.;
++    let waist = |down: f32| ((down - 62.) / 38.).clamp(0., 1.).powi(2);
++    let behind = 1. - deep.min(1.);
++    let y = d - 53. * behind * behind;
++    let r = 51. - 4.5 * waist(y);
++
++    let middle = 640.;
++    let hangs = {
++        let x = (deep - 1.) * 177.;
++        x.signum() * (1. - 1. / (x.abs() / 72. + 1.)) * 72.
++    };
++    let (top, width, height) = (53. + hangs, 460., 480.);
++    let card = [
++        mix(middle - r, middle - width / 2., morph),
++        mix(y - r, top, morph),
++        mix(2. * r, width, morph),
++        mix(2. * r, height, morph),
++    ];
++    let corner = mix(r, 28., morph.clamp(0., 1.));
++    let cap = r.min(card[3] / 2.);
++    let tear = smooth(morph / 0.45);
++
++    let out = ((y + 53.) / 105.).clamp(0., 1.);
++    let past = smooth((d - 100.) / 30.);
++    let neck = (51f32.min(51. + y) - 31. * waist(y) + 9.5 * past + 1.) * (1. - tear) - 1.;
++    let foot = 57. * out * (2. - out) * (1. - tear);
++    let shoulder = (60. * waist(y) - 14. * past) * (1. - tear);
++    let drop = [
++        card[0] + card[2] / 2.,
++        card[1] + cap,
++        cap * (1. - tear),
++        neck,
++    ];
++    let root = middle - trail;
++
++    let (mut left, mut right) = (card[0], card[0] + card[2]);
++    let mut bottom = card[1] + card[3];
++    let hanging = tear < 1.;
++    if hanging {
++        left = left.min(root.min(drop[0]) - 112.);
++        right = right.max(root.max(drop[0]) + 112.);
++        bottom = bottom.max(drop[1] + drop[2] + 8.);
++    }
++    let size = [right - left, bottom.max(1.)];
++    let shape = ([card[0] - left, card[1], card[2], card[3]], corner);
++    let mut lens = lens(left, 0., size, &[shape]);
++    if hanging {
++        lens[14] = drop;
++        lens[15] = [root, tear, foot, shoulder];
++        lens[16] = [18. - left, 18., 1., 0.];
++    }
++
++    // Black at its top.
++    let down = ((y - 60.) / 35.).clamp(0., 1.);
++    let from = mix(32. * down, card[1], smooth(morph));
++    let length = mix(97. + 13. * down, card[3], smooth(morph));
++    lens[18] = [1., mix(0.1, 0.38, smooth(morph)), 0.03, 0.1];
++    lens[19] = [0., length, 0., 0.];
++    lens[20] = [18., 18. + from, 18. + size[0], 18. + size[1]];
++    lens[26][1] = 0.18 * smooth((morph - 0.45) / 0.55);
++    lens
++}
++
++/// At rest, where nothing is drawn above it.
++fn card() -> Lens {
++    let shape = ([0., 0., 460., 480.], 28.);
++    with(lens(410., 53., [460., 480.], &[shape]), |lens| {
++        lens[18] = [1., 0.38, 0.03, 0.1];
++        lens[19] = [0., 480., 0., 0.];
++        lens[20] = [18., 18., 478., 498.];
++    })
++}
++
++/// Hanging, as its neck parts, torn off with a bounce, and as the card.
++fn launchers() -> Vec<(String, Lens)> {
++    let mut states = Vec::new();
++    for morph in [
++        0., 0.03, 0.08, 0.15, 0.25, 0.35, 0.44, 0.449, 0.45, 0.46, 0.7, 1., 1.08,
++    ] {
++        for deep in [0.15, 0.6, 0.9, 1., 1.4, 3.] {
++            for trail in [0., 7.3, 120.] {
++                // Only the neck has a foot.
++                if morph >= 0.45 && trail > 0. {
++                    continue;
++                }
++                let what = format!("{deep} deep, {morph} a card, {trail} behind");
++                states.push((what, launcher(deep, morph, trail)));
++            }
++        }
++    }
++    states.push(("at rest".to_owned(), card()));
++    states
++}
++
++/// Red is how often a pixel looks at the copy, green whether it goes all the way, and blue whether it
++/// ever looks for something that isn't in the copy.
++fn counting(source: String) -> String {
++    let (before, last) = source.rsplit_once("color = dithered").unwrap();
++    let rest = last.split_once(';').unwrap().1;
++    let source = format!("{before}color = vec4(samples, whole, outside, 255.0) / 255.0;{rest}");
++    for part in [
++        "return textureLod(tex",
++        "if (isFlat) return",
++        "vec3 behind(",
++    ] {
++        assert_eq!(source.matches(part).count(), 1, "{part}");
++    }
++    source
++        .replace(
++            "vec3 behind(",
++            "float samples = 0.0, whole = 0.0, outside = 0.0;\nvec3 behind(",
++        )
++        .replace(
++            "return textureLod(tex",
++            "vec2 uv = (to_tex * vec3(at * scale, 1.0)).xy;
++            if (any(lessThan(uv, vec2(-1e-5))) || any(greaterThan(uv, vec2(1.00001)))) outside = 255.0;
++            samples += 1.0;
++            return textureLod(tex",
++        )
++        .replace("if (isFlat) return", "if (!isFlat) whole = 255.0;\n    if (isFlat) return")
++}
++
++/// Samples, pixels that go all the way, and pixels that look outside of the copy.
++fn count(pixels: &Pixels, lens: &Lens, scale: f32) -> [u64; 3] {
++    let edge = |at: f32, most: usize| ((at * scale).max(0.) as usize).min(most);
++    let (w, h) = (pixels.width, pixels.data.len() / 4 / pixels.width);
++    let [x, y, ..] = lens[0];
++    let [width, height, ..] = lens[1];
++    let mut all = [0; 3];
++    // Without what is half outside.
++    for y in edge(y, h) + 2..edge(y + height, h) - 2 {
++        for x in edge(x, w) + 2..edge(x + width, w) - 2 {
++            let [samples, whole, outside, _] = pixels.at(x, y);
++            all[0] += u64::from(samples);
++            all[1] += u64::from(whole == 255);
++            all[2] += u64::from(outside == 255);
++        }
++    }
++    all
++}
++
++/// Wherever the launcher is on its way, all it refracts is in the copy. That is much less once its neck
++/// is gone.
++#[test]
++fn egl_shell_glass_of_the_launcher_has_all_it_refracts() {
++    for scale in [1., 1.5] {
++        let output = format!("scale {scale}");
++        CHANGE_SHADER.set(Some(counting));
++        let mut counted = Scene::new(&output);
++        CHANGE_SHADER.set(None);
++        let mut scene = Scene::new(&output);
++        scene.move_window(290.);
++        let mut last = None;
++        for (what, lens) in launchers() {
++            let what = format!("{output}, {what}");
++            counted.set(&[lens]);
++            let [samples, _, outside] = count(&counted.fresh(), &lens, scale);
++            assert!(samples > 0, "{what}");
++            assert_eq!(outside, 0, "{what}");
++
++            scene.set(&[lens]);
++            PIXELS.take();
++            let some = scene.fresh();
++            let [copied, _] = PIXELS.take();
++            COPY_ALL.set(true);
++            let all = scene.fresh();
++            COPY_ALL.set(false);
++            assert_rounded(&some, &all, &what);
++
++            let has_neck = lens[16][2] > 0.;
++            if last == Some(true) && !has_neck {
++                println!("{what}: {copied} px are copied without the neck");
++            }
++            last = Some(has_neck);
++        }
++    }
++}
++
++/// What a box has in its middle is drawn with less work, and is the same.
++#[test]
++fn egl_shell_glass_is_the_same_where_it_is_flat() {
++    for scale in [1., 1.5] {
++        let output = format!("scale {scale}");
++        CHANGE_SHADER.set(Some(|source| {
++            let flat = "bool isFlat = dIn >= flatFrom();";
++            assert_eq!(source.matches(flat).count(), 1);
++            source.replace(flat, "bool isFlat = false;")
++        }));
++        let mut slow = Scene::new(&output);
++        CHANGE_SHADER.set(None);
++        let mut fast = Scene::new(&output);
++
++        let mut lenses = launchers();
++        // Without the black.
++        let clear = |(what, lens): &(String, Lens)| {
++            let clear = with(*lens, |lens| lens[18] = [0., 0., 0.03, 0.1]);
++            (format!("{what}, clear"), clear)
++        };
++        lenses.extend(lenses.iter().map(clear).collect::<Vec<_>>());
++        for (kind, all) in kinds() {
++            lenses.extend(all.into_iter().map(|lens| (kind.to_owned(), lens)));
++        }
++        let (mut pixels, mut most, mut frames) = (0, 0, 0);
++        for (what, lens) in lenses {
++            slow.move_window(290.);
++            fast.move_window(290.);
++            slow.set(&[lens]);
++            fast.set(&[lens]);
++            let (slow, fast) = (slow.fresh(), fast.fresh());
++            let off = fast.off(&slow);
++            if off.0 > 0 {
++                println!(
++                    "{output}, {what}: {} px differ, by {} at most",
++                    off.0, off.1
++                );
++            }
++            let (w, h) = (fast.width, fast.data.len() / 4 / fast.width);
++            let all = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
++            let places = all.filter(|(x, y)| off.0 > 0 && fast.at(*x, *y) != slow.at(*x, *y));
++            for (x, y) in places.take(8) {
++                println!(
++                    "  at {x}, {y}: {:?}, was {:?}",
++                    fast.at(x, y),
++                    slow.at(x, y)
++                );
++            }
++            pixels += off.0;
++            most = most.max(off.1);
++            frames += 1;
++        }
++        println!("{output}: {frames} frames, {pixels} px differ, by {most} at most");
++        assert_eq!(pixels, 0, "{output}: by {most} at most");
++    }
++}
++
++/// What the launcher's glass costs. The handheld says what that is in time.
++#[test]
++fn egl_shell_glass_of_the_launcher_costs_no_more_than_it_has_to() {
++    let card = card();
++    let necked = launcher(0.9, 0., 0.);
++    CHANGE_SHADER.set(Some(counting));
++    let mut counted = Scene::new("scale 1.5");
++    CHANGE_SHADER.set(None);
++    for (what, lens) in [
++        ("the card", card),
++        ("the drop", necked),
++        ("the pill", pill(300., 200.)),
++    ] {
++        counted.set(&[lens]);
++        PIXELS.take();
++        let pixels = counted.fresh();
++        let [copied, drawn] = PIXELS.take();
++        let [samples, whole, _] = count(&pixels, &lens, 1.5);
++        println!("{what}: {copied} px copied, {drawn} drawn, {whole} of them all the way, {samples} samples");
++    }
++
++    let mut scene = Scene::new("scale 1.5");
++    let mut screen = scene.screen();
++    scene.set(&[card]);
++    scene.draw(&mut screen);
++    let mut costs = |what: &str, step: &mut dyn FnMut(&mut Scene, usize)| {
++        const FRAMES: usize = 24;
++        PIXELS.take();
++        COPIES.take();
++        let drawn = (0..FRAMES)
++            .filter(|i| {
++                step(&mut scene, *i);
++                scene.draw(&mut screen).0
++            })
++            .count();
++        let cost = PIXELS.take().map(|pixels| pixels / FRAMES as u64);
++        let copies = COPIES.take();
++        println!("{what}: {drawn} of {FRAMES} frames, {copies} copies, {cost:?} px per frame");
++        (drawn, copies, cost)
++    };
++
++    assert_eq!(costs("open, all still", &mut |_, _| ()), (0, 0, [0; 2]));
++    let (.., cost) = costs("open over a game", &mut |scene, i| {
++        scene.move_window(290. + (i % 2) as f64)
++    });
++    // All of the output is 2304000.
++    assert!(cost[0] < 900_000, "{cost:?}");
++    let pull = |i: usize| launcher(0.3 + i as f32 * 0.03, 0., 0.);
++    let (_, copies, _) = costs("a pull over a still desktop", &mut |scene, i| {
++        scene.set(&[pull(i)])
++    });
++    assert!(copies <= 4, "{copies}");
++    costs("a pull over a game", &mut |scene, i| {
++        scene.set(&[pull(i)]);
++        scene.move_window(290. + (i % 2) as f64);
++    });
++    costs("it grows to the card over a game", &mut |scene, i| {
++        scene.set(&[launcher(1.1, i as f32 / 23., 0.)]);
++        scene.move_window(290. + (i % 2) as f64);
++    });
 +}

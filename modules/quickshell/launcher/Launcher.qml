@@ -4,8 +4,9 @@
 // why: the list has to scroll by touch on the handheld. this reuses
 //      the shell's own frames and tokens so it looks like the rest of it.
 //
-// liquid glass over a snapshot of the output, taken as the window maps
-// (../primitives/GlassBackdrop.qml): one rounded card with the search field and
+// liquid glass, drawn by niri in the frame of what is behind it
+// (../primitives/NiriGlass.qml), or where it can't over a snapshot of the output,
+// taken as the window maps (../primitives/GlassBackdrop.qml): one rounded card with the search field and
 // the results in it. pulled out of the top edge it is a droplet under the finger,
 // black at the bezel and glass at its end, which tears off and grows into the
 // card around where it is (droplet.ts): one body, one pass and one glass all
@@ -13,7 +14,7 @@
 // that same glass: black at its top, see-through at its bottom. dismissed, it is gone in
 // 120ms, and a pull never waits for that. the field
 // and back button are flat light fills on it, never a second glass: apple
-// avoids glass on glass (wwdc25 219). until the snapshot lands the panel
+// avoids glass on glass (wwdc25 219). until a snapshot it needs lands the panel
 // is transparent and takes no taps, but it already has keyboard focus, so
 // typing and escape work from the first frame; only activation waits.
 //
@@ -97,7 +98,10 @@ PanelWindow {
     property bool warm: false
     // where the finger has the drop.
     property real dropX: 0
-    readonly property bool pouring: poured && torn && snapshot.revealed
+    readonly property bool pouring: poured && torn && revealed
+    // niri needs no snapshot, so there is nothing to wait for.
+    readonly property bool drawnByNiri: glass.drawnByNiri
+    readonly property bool revealed: drawnByNiri ? visible : snapshot.revealed
     onPouringChanged: if (poured) morph.to(pouring ? 1 : 0, pouring ? Design.Theme.t.fluidDroplet : null)
     onTornChanged: if (torn) {
         // torn off again before it was a drop again, it doesn't jump there.
@@ -120,7 +124,7 @@ PanelWindow {
         // isOpen: root.onIsOpenChanged.
         // black needs no backdrop: the drop shows at once, unless a frozen
         // capture would have it in.
-        revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
+        revealed: root.revealed || root.poured && mapped && snapshot.live && snapshot.probed
         travel: Logic.dropTravel
         tuning: root.dismissed ? Logic.dropExit : root.trigger && root.isOpen ? Design.Theme.t.fluidRelease : Design.Theme.t.fluidSurface
         underFinger: true
@@ -235,9 +239,9 @@ PanelWindow {
         // the panel has the drop from the first of it: this one goes with the neck.
         return shape.tear < 1 ? Object.assign({}, shape, { r: shape.r * (1 - shape.tear) }) : null
     }
-    // black until there is a live capture to see through, then clear from the
+    // black until there is something to see through (a live capture, or niri), then clear from the
     // bottom up. a frozen one stays black until it is the panel.
-    readonly property bool sees: poured && snapshot.live && snapshot.texture !== null
+    readonly property bool sees: poured && (drawnByNiri ? mapped : snapshot.live && snapshot.texture !== null)
     onSeesChanged: if (sees) seen.to(1)
     Primitives.Fluid { id: seen }
     // the rows are there to see, about where they will stay: before that they,
@@ -414,7 +418,7 @@ PanelWindow {
 
     function activate(row): void {
         // nothing runs from a panel the user can't see yet, or any more.
-        if (!snapshot.revealed || !motion.usable) return
+        if (!revealed || !motion.usable) return
         const action = row.action
         if (action.kind === "enter") {
             trail = trail.concat([{ scope: action.scope, title: action.title }])
@@ -571,7 +575,7 @@ PanelWindow {
     Primitives.GlassBackdrop {
         id: snapshot
         screen: root.screen
-        mapped: root.visible
+        mapped: root.visible && !root.drawnByNiri
         // the neck can follow a finger anywhere. once it lands this is
         // one rounded box, even as the result list changes height.
         copyBounds: !root.poured && motion.settled && motion.position === 1
@@ -601,6 +605,8 @@ PanelWindow {
         opacity: motion.revealed ? 1 : 0
 
         Primitives.LiquidGlass {
+            id: glass
+            byNiri: true
             readonly property var rest: Design.Theme.t.liquidGlass
             // out of the edge it is one body with the bezel: from the output's top,
             // and as wide as the feet, 109px to either side of the root, or of the drop

@@ -95,6 +95,7 @@ float bevelOf(vec4 rect) {
 // is (softmin over 4px), so it doesn't jump where merged shapes meet.
 // glass.ts's blendBevel.
 float bevelAt(vec2 p) {
+    if (count < 1.5) return max(bevelOf(rect0), 1.0);
     float d[5];
     float b[5];
     d[0] = sdShape(p, rect0, radii0); b[0] = bevelOf(rect0);

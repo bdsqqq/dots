@@ -782,6 +782,53 @@ ShellCase {
         const glass = find(stack, i => "shapes" in i && "backdrop" in i)
         return { x: stack.x + l.card.x, y: stack.y + l.card.y, width: l.card.width, height: l.card.height, there: glass.progress * glass.opacity }
     }
+    // ── niri draws the glass: nothing is captured, or waited for.
+    function test_niri_draws_it_data() { return [{ tag: "pulled" }, { tag: "asked for" }] }
+    function test_niri_draws_it(d) {
+        Quickshell.captures = false
+        Quickshell.glass = true
+        try {
+            const l = launcher()
+            const glass = find(l.contentItem, i => "byNiri" in i)
+            const capture = find(l.contentItem, i => "copyBounds" in i)
+            const niri = find(glass, i => String(i.source ?? "").endsWith("NiriGlass.qml")).item.glass
+            const same = (what) => {
+                verify(!capture.mapped, what + ": never captures")
+                compare(glass.count, 0, what + ": not drawn here too")
+                compare(niri.values.length, 112, what)
+                compare(niri.values[16 * 4 + 2], l.hang ? 1 : 0, what + ": the drop goes with its neck")
+                fuzzyCompare(niri.values[18], l.card.width, 0.01, what)
+                fuzzyCompare(niri.values[19], l.card.height, 0.01, what)
+            }
+            if (d.tag === "pulled") {
+                const f = finger(0, 640, 4).to(640, 70)
+                tryVerify(() => l.visible && l.hang !== null)
+                verify(l.sees, "see-through without a capture")
+                same("hanging")
+                f.to(640, 110, 4)
+                verify(l.torn && l.pouring, "waits for no capture")
+                f.up()
+                let parting = 0
+                while (l.poured) {
+                    same("growing")
+                    if (l.hang && l.hang.tear > 0) parting++
+                    wait(4)
+                }
+                verify(parting > 0)
+            } else {
+                ipc("launcher", "open")
+                tryVerify(() => l.visible)
+                verify(l.revealed, "waits for no capture")
+            }
+            opened(d.tag)
+            same("open")
+            compare(niri.values[16 * 4 + 2], 0)
+            ipc("launcher", "close")
+            gone("closed")
+        } finally {
+            Quickshell.glass = false
+        }
+    }
     // ── it is the drop: where that tore off, there it stays.
     function test_it_stays_where_it_tore_off_data() { return [{ tag: "left", x: 340 }, { tag: "middle", x: 640 }, { tag: "right", x: 940 }] }
     function test_it_stays_where_it_tore_off(d) {
