@@ -895,6 +895,74 @@ ShellCase {
         rest()
         compare(streamed(1), "launcher")
     }
+    // a close that closes nothing ends nobody's pull.
+    function test_closing_nothing_data() { return ["bar", "launcher", "pressed", "streamed", "bottom"].map(tag => ({ tag: tag })) }
+    function test_closing_nothing(d) {
+        connect(false)
+        const all = (but) => { for (const t of ["notifications", "control-center", "launcher", "bar"]) if (t !== but) ipc(t, t === "bar" ? "hide" : "close") }
+        if (d.tag === "streamed") {
+            sent("down", 640, 15, 1000)
+            all()
+            sent("move", 640, 60, 1100)
+            all("launcher")
+            sent("move", 640, 180, 1200)
+            sent("up", 640, 180, 1300)
+            rest()
+            compare(wanted(), "launcher")
+            return
+        }
+        const f = d.tag === "bottom" ? finger(0, 640, 797) : finger(0, d.tag === "bar" ? 160 : 640, 4)
+        if (d.tag === "pressed") all()
+        if (d.tag === "bottom") f.to(640, 750)
+        else f.to(f.x, 70)
+        const w = host(d.tag === "bar" ? "edge:topLeft" : d.tag === "bottom" ? "edge:bottom" : "edge:top")
+        compare(w.contacts, 1)
+        all(d.tag === "pressed" ? "launcher" : d.tag)
+        compare(w.contacts, 1)
+        f.to(f.x, d.tag === "bottom" ? 600 : 180)
+        f.up()
+        rest()
+        if (d.tag === "bottom") verify(commands.length > 0)
+        else if (d.tag === "bar") verify(shell.barVisible)
+        else compare(wanted(), "launcher")
+    }
+    // right where the last of it goes off screen, a finger that trembles changes nothing,
+    // nor does one that lets go beyond it: the keyboard goes once.
+    function test_trembling_data() {
+        const out = []
+        for (const which of ["controls", "center"]) for (const then of ["back", "let go"]) out.push({ tag: which + ", " + then, which: which, then: then })
+        return out
+    }
+    function test_trembling(d) {
+        connect(false)
+        const cc = d.which === "controls"
+        open(d.which)
+        const w = cc ? panel() : host("notification-center"), s = w.slide, asked = []
+        const note = () => asked.push(w.wlr_keyboardFocus)
+        w.wlr_keyboardFocusChanged.connect(note)
+        const f = cc ? finger(1, 1070, 780).to(1070, 680) : finger(1, 1281 - s.travel, 780).to(1100, 780)
+        wait(200)
+        // px of it on screen.
+        const show = (px, steps) => { const by = px - (s.travel - s.blank - s.offset); if (cc) f.to(1070, f.y + by, steps); else f.to(f.x - by, 780, steps); wait(60) }
+        show(1, 20)
+        for (let i = 0; i < 4; i++) { show(-1, 1); show(1, 1) }
+        compare(asked, [WlrKeyboardFocus.None])
+        verify(s.hidden && !takesIn(w))
+        if (d.then === "back") {
+            show(20, 4)
+            compare(asked.length, 2)
+            verify(takesIn(w))
+            show(1, 4)
+            compare(asked.length, 2)
+            if (cc) f.to(1070, 680); else f.to(1100, 780)
+        }
+        else show(-5, 1)
+        f.up()
+        rest()
+        compare(asked.length, d.then === "back" ? 2 : 1)
+        compare(wanted(), d.then === "back" ? d.which : "none")
+        verify(!s.hidden)
+    }
     // closed without a name: what was lost on the edge that opened it goes with it.
     function test_closed_nobody_has_it_data() { return [{ tag: "strip" }, { tag: "bar" }] }
     function test_closed_nobody_has_it(d) {
