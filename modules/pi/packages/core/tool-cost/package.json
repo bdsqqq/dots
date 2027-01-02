@@ -3,8 +3,5 @@
   "version": "0.0.0",
   "private": true,
   "main": "index.ts",
-  "types": "index.ts",
-  "devDependencies": {
-    "vitest": "^5.1.0"
-  }
+  "types": "index.ts"
 }

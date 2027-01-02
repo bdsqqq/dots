@@ -278,7 +278,7 @@ if (import.meta.vitest) {
     });
     let offset = 0;
     const seen: number[] = [];
-    do {
+    for (;;) {
       const result = historyPage(items, offset, 100, wrap);
       if (!result.ok) throw new Error(result.error.message);
       seen.push(...result.value.map((item) => item.id));
@@ -288,7 +288,7 @@ if (import.meta.vitest) {
       if (result.page.nextOffset === null) break;
       expect(result.page.nextOffset).toBeGreaterThan(offset);
       offset = result.page.nextOffset;
-    } while (true);
+    }
     expect(seen).toEqual(items.map((item) => item.id));
   });
 
@@ -304,7 +304,7 @@ if (import.meta.vitest) {
       role: "toolResult",
       toolCallId: "large",
       toolName: "fixture",
-      content: [{ type: "text", text: '\"\\\\\\n😀'.repeat(6000) }],
+      content: [{ type: "text", text: '"\\\\\\n😀'.repeat(6000) }],
       isError: false,
       timestamp: 2,
     });

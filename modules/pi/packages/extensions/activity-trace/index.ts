@@ -758,12 +758,16 @@ if (import.meta.vitest) {
   const { Type } = await import("typebox");
   const pause = (ms = 10) =>
     new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const realNow = performance.now.bind(performance);
   const cleanup: (() => Promise<unknown>)[] = [];
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     for (const dispose of cleanup.splice(0).reverse()) await dispose();
   });
+  // Child processes end on their own exit, never on this: startup alone can
+  // take many seconds on a loaded machine.
+  const CHILD_CEILING_MS = 60_000;
   const variants = [
     "source",
     ...(process.env.PI_TEST_BUILT_TOOLS === "1" ? ["built"] : []),
@@ -793,7 +797,35 @@ if (import.meta.vitest) {
       references: span.attributes,
     };
   }
+  /**
+   * The SDK stamps a span from three reads in a row: performance, Date,
+   * performance. A stall between them shifts that span against its parent, so
+   * here reads in one synchronous step lie a fixed tick apart, which leaves only
+   * the real order of events to compare. Repeated Date reads follow real time:
+   * the SDK's lock retries spin on them.
+   */
+  function steadyClock() {
+    const TICK_MS = 0.001;
+    let time = 0;
+    let steady = false;
+    const now = () => {
+      time = Math.max(time + TICK_MS, steady ? 0 : realNow());
+      if (!steady) queueMicrotask(() => (steady = false));
+      steady = true;
+      return time;
+    };
+    let dateReads = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => {
+      dateReads = 0;
+      return now();
+    });
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      if (++dateReads > 1) steady = false;
+      return Math.floor(performance.timeOrigin + now());
+    });
+  }
   async function fixture(options: FixtureOptions = {}) {
+    steadyClock();
     const root = await mkdtemp(join(tmpdir(), "pi-trace-"));
     cleanup.push(() => rm(root, { recursive: true, force: true }));
     const manager = options.manager ?? sdk.SessionManager.create(root, root);
@@ -1576,6 +1608,7 @@ for await (const line of lines) {
   });
 
   it("records the SDK's combined UI wait window without titles or answers", async () => {
+    const answered: number[] = [];
     const f = await fixture({
       extra: (pi) => {
         tool(pi, "asks", async (_id, _args, _signal, _update, ctx) => {
@@ -1592,8 +1625,9 @@ for await (const line of lines) {
       mode: "rpc",
       uiContext: {
         ...f.session.extensionRunner.getUIContext(),
-        confirm: async () => {
-          await pause();
+        confirm: async (title) => {
+          await pause(title === "PRIVATE_TITLE" ? 10 : 30);
+          answered.push(performance.now());
           return true;
         },
       },
@@ -1610,7 +1644,12 @@ for await (const line of lines) {
     expect(
       spans.find((span) => span.spanId === waits[0]!.parentSpanId)?.operation,
     ).toBe("activity");
-    expect(waits[0]!.durationMs).toBeGreaterThanOrEqual(5);
+    // The span opens before either answer and closes after both. How long a
+    // pause looks from inside the span depends on when the machine ran it.
+    expect(answered).toHaveLength(2);
+    expect(waits[0]!.durationMs).toBeGreaterThanOrEqual(
+      answered[1]! - answered[0]!,
+    );
     expect(JSON.stringify(spans)).not.toContain("PRIVATE_");
   });
 
@@ -1869,10 +1908,11 @@ for await (const line of lines) {
                 PI_CODING_AGENT_SESSION_DIR: join(ctx.cwd, "children"),
                 PI_OFFLINE: "1",
               },
-              timeoutMs: 10000,
+              timeoutMs: CHILD_CEILING_MS,
             });
             childFile = result.session?.sessionFile ?? "";
-            if (result.exitCode !== 0) throw new Error(result.stderr);
+            if (result.exitCode !== 0)
+              throw new Error(`${result.errorMessage}\n${result.stderr}`);
             return ok();
           });
         },
@@ -2287,12 +2327,7 @@ session.dispose();
       type: "session_shutdown",
       reason: "quit",
     });
-    expect(
-      await Promise.race([
-        shutdown.then(() => "settled"),
-        pause(1000).then(() => "stalled"),
-      ]),
-    ).toBe("settled");
+    await shutdown;
     const before = await f.journal();
     expect(
       before.spans
@@ -2427,7 +2462,7 @@ session.dispose();
             code: `for (const cmd of ["git push", "rm foo"])
   try { await tools.bash({ cmd }); text("resolved"); }
   catch (error) { text("rejected with " + error.message); }
-await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
+text({ read: await tools.read({ path: "vault.txt" }) });`,
           },
           { id: "script" },
         ),
@@ -2466,6 +2501,10 @@ await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
     const output = JSON.stringify(owner.content);
     expect(output).toContain("rejected with command rejected: ask first");
     expect(output).not.toContain("resolved");
+    // A refused read resolves to its refusal: read returns it as structured content.
+    expect(
+      owner.content.map((block: { text: string }) => block.text).join("\n"),
+    ).toContain('{"read":"path rejected by tool policy."}');
     expect(f.errors).toEqual([]);
   });
 
@@ -2821,10 +2860,11 @@ await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
                 PI_CODING_AGENT_SESSION_DIR: join(ctx.cwd, "children"),
                 PI_OFFLINE: "1",
               },
-              timeoutMs: 12000,
+              timeoutMs: CHILD_CEILING_MS,
             });
             childFile = result.session?.sessionFile ?? "";
-            if (result.exitCode !== 0) throw new Error(result.stderr);
+            if (result.exitCode !== 0)
+              throw new Error(`${result.errorMessage}\n${result.stderr}`);
             return ok();
           });
         },

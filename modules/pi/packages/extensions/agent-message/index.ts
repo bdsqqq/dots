@@ -500,8 +500,8 @@ if (import.meta.vitest) {
     InMemoryCredentialStore,
   } = await import("@earendil-works/pi-ai");
 
-  /** fs events can lag under load; the fallback poll would take 30s. */
-  const WATCH_WAIT = { timeout: 5_000 };
+  /** fs events can lag under load; below the 30s fallback poll, so only the watcher passes. */
+  const WATCH_WAIT = { timeout: 25_000 };
   const eventually = (assertion: () => unknown) =>
     vi.waitFor(assertion, WATCH_WAIT);
 
@@ -1082,7 +1082,8 @@ if (import.meta.vitest) {
             });
           },
         ],
-        1_000,
+        // the prompt ends the grace; its timer must never win that race.
+        60_000,
       );
       const userTexts = (context: any) =>
         context.messages

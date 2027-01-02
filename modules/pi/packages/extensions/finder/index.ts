@@ -607,6 +607,6 @@ if (import.meta.vitest) {
           .join(" ") ?? "";
 
       expect(textContent.toLowerCase()).toContain("session-manager");
-    }, 120_000);
+    });
   });
 }

@@ -16,7 +16,7 @@ wraps the text whole so colors and links can span lines.
    `· ··· N more lines` between; ctrl+o shows all. covers bash, github, skill,
    `web_search` and `read_web_page`. ([index.ts](index.ts))
 4. **rows never exceed the width**, down to 20 columns.
-   ([snapshot test](render-snapshots.test.ts))
+   ([rule tests](tool-rows.test.ts))
 5. **links are OSC 8**, through `osc8Link`. ([index.ts](index.ts))
 6. **`read_github` files get a `12 │` line-number gutter.** `read` keeps pi's
    native view. ([github](../../extensions/github/index.ts))
@@ -40,11 +40,12 @@ wraps the text whole so colors and links can span lines.
 from `modules/pi`:
 
 ```sh
-pnpm exec vitest run packages/core/box-format/render-snapshots.test.ts
+pnpm exec vitest run packages/core/box-format/tool-rows.test.ts
 ```
 
-read a snapshot diff before accepting it with `-u`: the shell catches renderer
-exceptions and shows fallback output, so a crash looks like a plain diff.
+each rule has one `describe`, checked over generated tool calls, so a failure
+names the rule, tool, state and width. a test named `(today)` pins a known
+difference from a rule: change it together with the behavior.
 
 not covered, because no test runs pi in a terminal: a real ctrl+o keypress,
 reflow on resize in tmux, and `/tool-output` end to end.

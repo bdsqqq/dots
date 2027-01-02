@@ -6,8 +6,5 @@
   "types": "index.ts",
   "dependencies": {
     "@bds_pi/config": "workspace:*"
-  },
-  "devDependencies": {
-    "vitest": "^5.1.0"
   }
 }

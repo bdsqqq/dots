@@ -8,13 +8,11 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 
-const excludedEntryDirs = new Set(["e2e", "test-utils"]);
-
 /** collect all index.ts entry points from a packages subdirectory. */
 function collectEntries(base: string, prefix: string): Record<string, string> {
   const entries: Record<string, string> = {};
   for (const name of readdirSync(resolve(base))) {
-    if (excludedEntryDirs.has(name)) continue; // test-only package
+    if (name === "test-utils") continue; // test-only package
 
     const dir = resolve(base, name);
     const entry = resolve(dir, "index.ts");
@@ -72,11 +70,7 @@ export default defineConfig({
   dts: { resolver: "oxc" },
   tsconfig: "tsconfig.build.json",
   deps: {
-    neverBundle: [
-      /^@earendil-works\//,
-      /^@sinclair\//,
-      /^typescript$/,
-    ],
+    neverBundle: [/^@earendil-works\//],
   },
   // resolve @bds_pi/* to source so they get bundled in
   alias: bdsPiAlias,

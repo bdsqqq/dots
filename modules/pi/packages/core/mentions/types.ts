@@ -24,38 +24,3 @@ export interface ResolvedCommitMention {
   subject: string;
   committedAt: string;
 }
-
-export interface ResolvedSessionMention {
-  sessionId: string;
-  sessionName: string;
-  workspace: string;
-  startedAt: string;
-  updatedAt: string;
-  firstUserMessage: string;
-  parentSessionPath?: string;
-}
-
-export interface ResolvedCommitMentionResult {
-  token: MentionToken;
-  status: "resolved";
-  kind: "commit";
-  commit: ResolvedCommitMention;
-}
-
-export interface ResolvedSessionMentionResult {
-  token: MentionToken;
-  status: "resolved";
-  kind: "session";
-  session: ResolvedSessionMention;
-}
-
-export interface UnresolvedMentionResult {
-  token: MentionToken;
-  status: "unresolved";
-  reason: string;
-}
-
-export type ResolvedMention =
-  | ResolvedCommitMentionResult
-  | ResolvedSessionMentionResult
-  | UnresolvedMentionResult;

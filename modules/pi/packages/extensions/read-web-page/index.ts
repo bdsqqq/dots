@@ -977,7 +977,9 @@ if (import.meta.vitest) {
         urls: [url, "https://example.com/other"],
         output: ["raw", "document"],
       });
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3), {
+        timeout: 60_000,
+      });
       pending.forEach((resolve) => resolve());
       expect(text(await work)).toContain("FULL document");
     });

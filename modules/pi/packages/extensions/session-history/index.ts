@@ -281,44 +281,6 @@ export default function sessionHistory(pi: ExtensionAPI): void {
                   description: s.name || s.firstMessage || s.workspace,
                 }));
             },
-            async resolve(token) {
-              const result = await listSessions({
-                sessionDir: historySessionDir(ctx),
-              });
-              if (!result.ok) throw new Error(result.error.message);
-              const exact = result.value.filter(
-                (s) => s.sessionId === token.value,
-              );
-              const matches = exact.length
-                ? exact
-                : result.value.filter((s) =>
-                    s.sessionId.startsWith(token.value),
-                  );
-              const session = matches.length === 1 ? matches[0] : undefined;
-              if (!session)
-                return {
-                  token,
-                  status: "unresolved",
-                  reason:
-                    matches.length > 1
-                      ? "session_prefix_ambiguous"
-                      : "session_not_found",
-                };
-              return {
-                token,
-                status: "resolved",
-                kind: "session",
-                session: {
-                  sessionId: session.sessionId,
-                  sessionName: session.name ?? "",
-                  workspace: session.workspace,
-                  startedAt: session.created,
-                  updatedAt: session.modified,
-                  firstUserMessage: session.firstMessage,
-                  parentSessionPath: session.parentSessionFile ?? undefined,
-                },
-              };
-            },
           },
         }),
     );
@@ -541,7 +503,7 @@ if (import.meta.vitest) {
       role: "toolResult",
       toolCallId: "large",
       toolName: "fixture",
-      content: [{ type: "text", text: '\"\\\\\\n😀'.repeat(6000) }],
+      content: [{ type: "text", text: '"\\\\\\n😀'.repeat(6000) }],
       isError: false,
       timestamp: 3,
     });

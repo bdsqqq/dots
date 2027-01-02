@@ -23,8 +23,12 @@ export default defineConfig({
   },
   test: {
     includeSource: ["packages/**/*.ts", "tsdown.config.ts"],
+    setupFiles: ["./vitest.setup.ts"],
     exclude: ["**/node_modules/**", "**/*.sync-conflict-*.ts"],
-    testTimeout: 15_000,
+    // A ceiling for hangs, not a deadline: tests end on their own events, and
+    // loading the SDK alone can take over 15s on a loaded machine.
+    testTimeout: 120_000,
+    hookTimeout: 120_000,
   },
   define: {
     "import.meta.vitest": "undefined",

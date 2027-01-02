@@ -1,7 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   getCommitIndex,
-  lookupCommitByPrefix,
   MentionAutocompleteProvider,
   parseMentions,
   resolveGitRoot,
@@ -34,35 +33,6 @@ function createCommitMentionSource(): MentionSource {
           label: `@commit/${commit.shortSha}`,
           description: commit.subject,
         }));
-    },
-    resolve(token, context) {
-      const index = context.commitIndex ?? getCommitIndex(context.cwd);
-      if (!index) {
-        return {
-          token,
-          status: "unresolved",
-          reason: "git_repository_not_found",
-        };
-      }
-
-      const result = lookupCommitByPrefix(token.value, index);
-      if (result.status === "resolved") {
-        return {
-          token,
-          status: "resolved",
-          kind: "commit",
-          commit: result.commit,
-        };
-      }
-
-      return {
-        token,
-        status: "unresolved",
-        reason:
-          result.status === "ambiguous"
-            ? "commit_prefix_ambiguous"
-            : "commit_not_found",
-      };
     },
   };
 }

@@ -67,7 +67,7 @@ jobs:
       - name: test
         # Memory tests already spawn real concurrent subprocesses; bound outer
         # workers to the same budget as local verification on the shared runner.
-        run: pnpm exec vitest run --maxWorkers=2 --exclude 'packages/extensions/github/**'
+        run: pnpm exec vitest run --maxWorkers=2
         env:
           GH_TOKEN: ${{ github.token }}
           PI_TEST_BUILT_TOOLS: "1"

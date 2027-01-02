@@ -1347,7 +1347,7 @@ if (import.meta.vitest) {
       } finally {
         await rm(temporary, { recursive: true, force: true });
       }
-    }, 30000);
+    });
 
     it("bounds expanded native codemode visual rows without interpreting opaque output", async () => {
       const { load, make, rows, result, visibleWidth } = await sdk();
@@ -1538,8 +1538,9 @@ if (import.meta.vitest) {
           edits: [{ oldText: "before", newText: "after" }],
         });
         component.setArgsComplete();
-        await vi.waitFor(() =>
-          expect(rows(component).join("\n")).toContain("after"),
+        await vi.waitFor(
+          () => expect(rows(component).join("\n")).toContain("after"),
+          { timeout: 60_000 },
         );
         expect(rows(component).join("\n")).toContain("● edit");
         expect(await readFile(path, "utf8")).toBe("const before = 1;\n");

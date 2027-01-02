@@ -126,7 +126,9 @@ if (import.meta.vitest) {
     const interrupted = (stopReason: "toolUse" | "aborted") => ({
       role: "assistant",
       stopReason,
-      content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+      content: [
+        { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+      ],
     });
     const replay = async (stopReason: "toolUse" | "aborted") => {
       const path = "@earendil-works/pi-claude-code/src/transcript.ts";

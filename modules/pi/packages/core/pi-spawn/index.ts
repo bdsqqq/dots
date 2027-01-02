@@ -982,9 +982,12 @@ export async function piSpawn(config: PiSpawnConfig): Promise<PiSpawnResult> {
 }
 
 if (import.meta.vitest) {
-  const { afterEach, describe, expect, it } = import.meta.vitest;
+  const { afterEach, describe, expect, it, vi } = import.meta.vitest;
   const tmpRoots: string[] = [];
   const originalPiBin = process.env.PI_BIN;
+  // Children end on an event (a receipt, settlement or exit), never on this:
+  // startup alone can take many seconds on a loaded machine.
+  const CHILD_CEILING_MS = 60_000;
 
   const makeTmpDir = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-spawn-test-"));
@@ -1009,6 +1012,7 @@ if (import.meta.vitest) {
   };
 
   afterEach(() => {
+    vi.useRealTimers();
     if (originalPiBin === undefined) delete process.env.PI_BIN;
     else process.env.PI_BIN = originalPiBin;
     for (const dir of tmpRoots.splice(0)) {
@@ -1251,7 +1255,7 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
       });
       expect(result.lifecycle?.status).toBe("succeeded");
       expect(result.exitCode).toBe(0);
@@ -1303,7 +1307,7 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
       });
       expect(result.lifecycle?.status).toBe("succeeded");
       expect(result.messages.map((message) => message.role)).toEqual([
@@ -1338,7 +1342,7 @@ if (import.meta.vitest) {
           task: "explore",
           followUp: "report",
           session: { persist: false },
-          timeoutMs: 2000,
+          timeoutMs: CHILD_CEILING_MS,
         });
         expect(result.lifecycle).toMatchObject({
           status: "failed",
@@ -1358,18 +1362,19 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
       });
       expect(result.lifecycle?.status).toBe("failed");
       expect(result.errorMessage).toContain("input acceptance receipts");
     });
 
     it.each([
-      { followUp: "report", phase: "prompt", delay: 0 },
-      { followUp: "/fixture", phase: "follow_up", delay: 500 },
+      { followUp: "report", phase: "prompt", holdPrompt: false },
+      // The prompt's own receipt must not win, so it never comes.
+      { followUp: "/fixture", phase: "follow_up", holdPrompt: true },
     ])(
       "rejects native $phase receipts without a model request",
-      async ({ followUp, phase, delay }) => {
+      async ({ followUp, phase, holdPrompt }) => {
         const { getPackageDir } =
           await import("@earendil-works/pi-coding-agent");
         const cwd = makeTmpDir();
@@ -1380,7 +1385,7 @@ if (import.meta.vitest) {
         export default function(pi) {
           pi.registerCommand("fixture", { description: "fixture", handler: async () => {} });
           pi.on("input", async () => {
-            await new Promise(resolve => setTimeout(resolve, ${delay}));
+            if (${holdPrompt}) await new Promise(() => {});
             return { action: "handled" };
           });
         }
@@ -1394,7 +1399,7 @@ if (import.meta.vitest) {
           task: "explore",
           followUp,
           session: { persist: false },
-          timeoutMs: 5000,
+          timeoutMs: CHILD_CEILING_MS,
           env: { PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: "1" },
         });
         expect(result.lifecycle, result.stderr).toMatchObject({
@@ -1440,7 +1445,7 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
       });
       expect(result.lifecycle?.status).toBe("succeeded");
       expect(result.usage).toMatchObject({
@@ -1474,7 +1479,7 @@ if (import.meta.vitest) {
           task: "explore",
           followUp: "report",
           session: { persist: false },
-          timeoutMs: 2000,
+          timeoutMs: CHILD_CEILING_MS,
         });
         expect(result.lifecycle).toMatchObject({
           status: "failed",
@@ -1489,6 +1494,7 @@ if (import.meta.vitest) {
     );
 
     it("times out RPC stops without a settled boundary", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       process.env.PI_BIN = rpcFixture([
         emit(assistantEnd("stop")),
         emit(assistantEnd("stop")),
@@ -1498,8 +1504,11 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        // Exercise missing settlement after fixture startup, not startup speed.
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
+        // Exercise missing settlement after both stops, not startup speed.
+        onUpdate: ({ messages }) => {
+          if (messages.length === 2) vi.advanceTimersByTime(CHILD_CEILING_MS);
+        },
       });
       expect(result.messages).toHaveLength(2);
       expect(result.lifecycle).toMatchObject({
@@ -1520,7 +1529,7 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
         signal: controller.signal,
         onUpdate: () => controller.abort(),
       });
@@ -1543,7 +1552,7 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
       });
       expect(result.lifecycle?.status).toBe("succeeded");
       expect(result.stopReason).toBe("length");
@@ -1561,7 +1570,7 @@ if (import.meta.vitest) {
         task: "explore",
         followUp: "report",
         session: { persist: false },
-        timeoutMs: 2000,
+        timeoutMs: CHILD_CEILING_MS,
       });
       expect(result.exitCode).toBe(23);
       expect(result.lifecycle).toMatchObject({
@@ -1778,24 +1787,28 @@ if (import.meta.vitest) {
       async () => {
         const cwd = makeTmpDir();
         const childPidFile = path.join(cwd, "child.pid");
+        const ready = JSON.stringify(assistantEnd("stop"));
         process.env.PI_BIN = makeFakePi(
-          'sleep 60 & echo $! > "$CHILD_PID_FILE"; exit 0',
+          // Reports in only once the group leader is gone.
+          `(while kill -0 $$ 2>/dev/null; do sleep 0.05; done; echo '${ready}'; exec sleep 60) & echo $! > "$CHILD_PID_FILE"; exit 0`,
         );
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
         const result = await piSpawn({
           cwd,
           task: "test",
-          timeoutMs: 2000,
+          timeoutMs: CHILD_CEILING_MS,
+          onUpdate: () => vi.advanceTimersByTime(CHILD_CEILING_MS),
           session: { persist: false },
           env: { CHILD_PID_FILE: childPidFile },
         });
+        vi.useRealTimers();
         const childPid = Number(fs.readFileSync(childPidFile, "utf8").trim());
 
         expect(result.lifecycle?.status).toBe("timed_out");
-        for (let attempt = 0; attempt < 20 && isPidAlive(childPid); attempt++) {
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-        expect(isPidAlive(childPid)).toBe(false);
+        await vi.waitFor(() => expect(isPidAlive(childPid)).toBe(false), {
+          timeout: 30_000,
+        });
       },
     );
   });
@@ -1957,7 +1970,7 @@ if (import.meta.vitest) {
         cwd,
         task: "registry probe",
         session: { persist: false },
-        timeoutMs: 15000,
+        timeoutMs: CHILD_CEILING_MS,
         ...selection,
         env: {
           PI_OFFLINE: "1",

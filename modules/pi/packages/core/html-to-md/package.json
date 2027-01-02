@@ -7,8 +7,5 @@
   "dependencies": {
     "defuddle": "^0.19.6",
     "linkedom": "^0.18.15"
-  },
-  "devDependencies": {
-    "vitest": "^5.1.0"
   }
 }

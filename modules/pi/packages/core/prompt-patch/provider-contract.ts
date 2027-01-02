@@ -153,7 +153,7 @@ if (import.meta.vitest) {
     expect(
       execFileSync(resolve(cwd, "node_modules/.bin/pi"), ["--version"], {
         encoding: "utf8",
-        timeout: 15000,
+        timeout: 120_000,
       }).trim(),
     ).toBe(sdk.version);
   });
