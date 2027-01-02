@@ -445,8 +445,9 @@ function glassAligned(width, height, scale) {
 
 /**
  * The logical width to capture for at least `columns`. Without dmabufs Qt pads a
- * row to 256 bytes, 64 physical px, and niri disconnects a client whose region
- * has any other stride than it said. so only widths that need no padding.
+ * row to 256 bytes, 64 physical px, and a niri without
+ * niri-screencopy-stride.patch disconnects a client whose region has any other
+ * stride than it said. so only widths that need no padding.
  */
 function captureSpan(columns, scale) {
   const step = scale === 1.5 ? 128 : 256;
