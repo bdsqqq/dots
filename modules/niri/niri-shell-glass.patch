@@ -767,7 +767,7 @@
          gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut current_fbo as *mut _);
 --- /dev/null
 +++ b/src/render_helpers/glass_timer.rs
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,577 @@
 +//! How long the GPU takes for the shell's glass. Off unless someone wants to know:
 +//!
 +//! `touch $XDG_RUNTIME_DIR/niri-glass-time`
@@ -799,9 +799,19 @@
 +
 +pub struct Started(Query);
 +
++/// What was done in a time.
++#[derive(Debug, Clone, Copy)]
++pub struct Done {
++    pub work: Work,
++    pub pixels: u64,
++    /// Whether the lens is of shapes that meet, which refract much more around them than a box does.
++    /// Never true for a copy, as its lenses come with it.
++    pub meet: bool,
++}
++
 +struct Measured {
 +    frame: u64,
-+    work: Work,
++    done: Done,
 +    from: Query,
 +    to: Query,
 +}
@@ -822,6 +832,8 @@
 +struct Spent {
 +    /// Nanoseconds of copies and of lenses.
 +    work: [u64; 2],
++    pixels: [u64; 2],
++    meet: bool,
 +    /// Some of it is not known.
 +    is_spoiled: bool,
 +}
@@ -895,7 +907,7 @@
 +        started
 +    }
 +
-+    pub fn end(&self, frame: &mut GlesFrame<'_, '_>, started: Option<Started>, work: Work) {
++    pub fn end(&self, frame: &mut GlesFrame<'_, '_>, started: Option<Started>, done: Done) {
 +        let Some(Started(from)) = started else {
 +            return;
 +        };
@@ -908,7 +920,7 @@
 +        };
 +        state.pending.push_back(Measured {
 +            frame: state.current,
-+            work,
++            done,
 +            from,
 +            to,
 +        });
@@ -916,7 +928,7 @@
 +        let now = Instant::now();
 +        if now - *state.since.get_or_insert(now) >= PERIOD {
 +            state.since = Some(now);
-+            if let Some(line) = line(&state.take_whole()) {
++            for line in lines(&state.take_whole()) {
 +                info!("shell glass: {line}");
 +                #[cfg(test)]
 +                LINES.with_borrow_mut(|lines| lines.push(line));
@@ -1040,8 +1052,11 @@
 +        }
 +        for (measured, [from, to]) in done {
 +            let spent = self.frames.entry(measured.frame).or_default();
++            let Done { work, pixels, meet } = measured.done;
++            spent.pixels[work as usize] += pixels;
++            spent.meet |= meet;
 +            match u64::try_from(to - from) {
-+                Ok(time) => spent.work[measured.work as usize] += time,
++                Ok(time) => spent.work[work as usize] += time,
 +                Err(_) => spent.is_spoiled = true,
 +            }
 +            self.unused.extend([measured.from, measured.to]);
@@ -1076,13 +1091,15 @@
 +    }
 +
 +    /// The frames of which everything is known by now. The others stay for later.
-+    fn take_whole(&mut self) -> Vec<[u64; 2]> {
++    fn take_whole(&mut self) -> Vec<Spent> {
 +        let pending = self.pending.front().map(|measured| measured.frame);
 +        let first_open = pending.map_or(self.current, |frame| frame.min(self.current));
 +        let open = self.frames.split_off(&first_open);
 +        let whole = std::mem::replace(&mut self.frames, open);
-+        let whole = whole.into_values().filter(|spent| !spent.is_spoiled);
-+        whole.map(|spent| spent.work).collect()
++        whole
++            .into_values()
++            .filter(|spent| !spent.is_spoiled)
++            .collect()
 +    }
 +
 +    fn reset(&mut self) {
@@ -1093,22 +1110,37 @@
 +    }
 +}
 +
-+fn line(frames: &[[u64; 2]]) -> Option<String> {
++/// Frames with shapes that meet have a line of their own.
++fn lines(frames: &[Spent]) -> Vec<String> {
++    let of = |meet, name| {
++        let frames = frames.iter().filter(|spent| spent.meet == meet);
++        line(&frames.collect::<Vec<_>>(), name)
++    };
++    let all = [of(false, "boxes"), of(true, "shapes that meet")];
++    all.into_iter().flatten().collect()
++}
++
++fn line(frames: &[&Spent], name: &str) -> Option<String> {
 +    let count = frames.len();
 +    if count == 0 {
 +        return None;
 +    }
 +    let ms = |ns: u64| ns as f64 / 1e6;
-+    let mean = |work: Work| ms(frames.iter().map(|f| f[work as usize]).sum()) / count as f64;
-+    let mut totals: Vec<u64> = frames.iter().map(|[copy, lens]| copy + lens).collect();
++    let mean = |work: Work| ms(frames.iter().map(|f| f.work[work as usize]).sum()) / count as f64;
++    let pixels =
++        |work: Work| frames.iter().map(|f| f.pixels[work as usize]).sum::<u64>() / count as u64;
++    let mut totals: Vec<u64> = frames.iter().map(|f| f.work.iter().sum()).collect();
 +    totals.sort_unstable();
 +    Some(format!(
-+        "{count} frames, ms per frame: copy {:.3} lens {:.3} both {:.3} 95% {:.3} most {:.3}",
++        "{count} frames of {name}, ms per frame: copy {:.3} lens {:.3} both {:.3} 95% {:.3} \
++         most {:.3}, px per frame: copied {} drawn {}",
 +        mean(Work::Copy),
 +        mean(Work::Lens),
 +        mean(Work::Copy) + mean(Work::Lens),
 +        ms(totals[(count * 95).div_ceil(100) - 1]),
 +        ms(totals[count - 1]),
++        pixels(Work::Copy),
++        pixels(Work::Lens),
 +    ))
 +}
 +
@@ -1129,7 +1161,11 @@
 +        if can {
 +            state.pending.push_back(Measured {
 +                frame,
-+                work,
++                done: Done {
++                    work,
++                    pixels: 10,
++                    meet: false,
++                },
 +                from: 0,
 +                to: 0,
 +            });
@@ -1137,12 +1173,32 @@
 +        can
 +    }
 +
++    fn whole(state: &mut State) -> Vec<[u64; 2]> {
++        state.take_whole().iter().map(|spent| spent.work).collect()
++    }
++
 +    #[test]
 +    fn a_line_is_about_whole_frames() {
-+        assert_eq!(line(&[]), None);
++        assert_eq!(lines(&[]), [""; 0]);
++        let spent = |work, pixels, meet| Spent {
++            work,
++            pixels,
++            meet,
++            is_spoiled: false,
++        };
++        let frames = [
++            spent([1_000_000, 500_000], [40, 10], false),
++            spent([3_000_000, 0], [900, 30], true),
++            spent([0, 500_000], [0, 20], false),
++        ];
 +        assert_eq!(
-+            line(&[[1_000_000, 500_000], [0, 500_000]]).unwrap(),
-+            "2 frames, ms per frame: copy 0.500 lens 0.500 both 1.000 95% 1.500 most 1.500"
++            lines(&frames),
++            [
++                "2 frames of boxes, ms per frame: copy 0.500 lens 0.500 both 1.000 95% 1.500 \
++                 most 1.500, px per frame: copied 20 drawn 15",
++                "1 frames of shapes that meet, ms per frame: copy 3.000 lens 0.000 both 3.000 \
++                 95% 3.000 most 3.000, px per frame: copied 900 drawn 30",
++            ]
 +        );
 +    }
 +
@@ -1152,12 +1208,12 @@
 +        // 1 ms is known when the report is due, 2 ms more come after it.
 +        assert!(work(&mut state, 1, Work::Copy, None));
 +        assert!(work(&mut state, 1, Work::Lens, Some([0, MS])));
-+        assert_eq!(state.take_whole(), [[0; 2]; 0], "it is still drawn");
++        assert_eq!(whole(&mut state), [[0; 2]; 0], "it is still drawn");
 +        assert!(work(&mut state, 2, Work::Copy, None));
-+        assert_eq!(state.take_whole(), [[0; 2]; 0], "the GPU isn't done");
++        assert_eq!(whole(&mut state), [[0; 2]; 0], "the GPU isn't done");
 +        assert!(work(&mut state, 3, Work::Copy, Some([MS, 3 * MS])));
-+        assert_eq!(state.take_whole(), [[1_000_000, 2_000_000], [2_000_000, 0]]);
-+        assert_eq!(state.take_whole(), [[0; 2]; 0], "only once");
++        assert_eq!(whole(&mut state), [[1_000_000, 2_000_000], [2_000_000, 0]]);
++        assert_eq!(whole(&mut state), [[0; 2]; 0], "only once");
 +    }
 +
 +    #[test]
@@ -1171,13 +1227,13 @@
 +        let mut results = [Some([0, 900 * MS]), None].into_iter();
 +        state.start(4, |_| results.next().unwrap(), || true);
 +        assert!(state.pending.is_empty());
-+        assert_eq!(state.take_whole(), [[1_000_000, 0]], "only the first");
++        assert_eq!(whole(&mut state), [[1_000_000, 0]], "only the first");
 +
 +        // A clock that runs backwards isn't 0 ms.
 +        work(&mut state, 5, Work::Copy, None);
 +        work(&mut state, 6, Work::Copy, Some([MS, 0]));
 +        work(&mut state, 7, Work::Copy, Some([0, MS]));
-+        assert_eq!(state.take_whole(), [[1_000_000, 0]]);
++        assert_eq!(whole(&mut state), [[1_000_000, 0]]);
 +    }
 +
 +    #[test]
@@ -1194,7 +1250,7 @@
 +        assert!(!work(&mut state, 1999, Work::Lens, Some([0, MS])));
 +        assert!(work(&mut state, 2000, Work::Lens, None));
 +        work(&mut state, 2001, Work::Lens, Some([0, MS]));
-+        assert_eq!(state.take_whole(), [[0, 1_000_000]], "without the first");
++        assert_eq!(whole(&mut state), [[0, 1_000_000]], "without the first");
 +    }
 +
 +    fn timer(switch: &Path) -> GlassTimer {
@@ -1823,7 +1879,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,953 @@
+@@ -0,0 +1,968 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -1856,7 +1912,7 @@
 +use smithay::wayland::shell::wlr_layer::Layer;
 +
 +use super::framebuffer_effect::blit_framebuffer;
-+use super::glass_timer::{GlassTimer, Work};
++use super::glass_timer::{Done, GlassTimer, Work};
 +use super::renderer::AsGlesFrame as _;
 +use super::shaders::Shaders;
 +use super::window_controls::{to_texture, visible};
@@ -2466,7 +2522,12 @@
 +            Ok(())
 +        })?
 +    });
-+    program.timer.end(frame, time, Work::Copy);
++    let done = Done {
++        work: Work::Copy,
++        pixels: pixels(&[on_screen]),
++        meet: false,
++    };
++    program.timer.end(frame, time, done);
 +    res?;
 +
 +    let whole = Rectangle::from_size(Size::from((1., 1.)));
@@ -2476,6 +2537,11 @@
 +        texture: Some(texture),
 +        to_tex: to_texture(whole, dst, on_screen, transform) * from_output,
 +    })
++}
++
++fn pixels(rects: &[Rectangle<i32, Physical>]) -> u64 {
++    let area = |rect: &Rectangle<i32, Physical>| rect.size.w as u64 * rect.size.h as u64;
++    rects.iter().map(area).sum()
 +}
 +
 +/// A frame in which something failed says nothing about the time it takes.
@@ -2560,7 +2626,12 @@
 +            ensure!(err == ffi::NO_ERROR, "error {err:#x} drawing");
 +            Ok(())
 +        });
-+        program.timer.end(frame, time, Work::Lens);
++        let done = Done {
++            work: Work::Lens,
++            pixels: pixels(damage),
++            meet: plain_box(self.lens).is_none(),
++        };
++        program.timer.end(frame, time, done);
 +        res?
 +    }
 +
