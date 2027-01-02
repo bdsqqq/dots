@@ -11,6 +11,7 @@
     "@bds_pi/mutex": "workspace:*",
     "@bds_pi/output-buffer": "workspace:*",
     "@bds_pi/prompt-patch": "workspace:*",
+    "@bds_pi/tool-failure": "workspace:*",
     "@bds_pi/tool-policy": "workspace:*",
     "@bds_pi/tui": "workspace:*",
     "typebox": "catalog:"

@@ -29,6 +29,7 @@ import {
   type ExtensionConfigSchema,
 } from "@bds_pi/config";
 import { isSecretFile, listDirectory, resolveWithVariants } from "@bds_pi/fs";
+import type { ToolFailure } from "@bds_pi/tool-failure";
 import * as toolPolicy from "@bds_pi/tool-policy";
 
 export {
@@ -162,10 +163,12 @@ async function binaryNote(file: string): Promise<string | undefined> {
   }
 }
 
-function errorResult(message: string) {
+type ReadDetails = ReadToolDetails & { failure?: ToolFailure };
+
+function errorResult(message: string, failure?: ToolFailure) {
   return {
     content: [{ type: "text" as const, text: message }],
-    details: undefined,
+    details: failure ? { failure } : undefined,
     structuredContent: message,
     isError: true,
   };
@@ -173,11 +176,8 @@ function errorResult(message: string) {
 
 export function createReadTool(
   options: ReadOptions = DEFAULT_READ_OPTIONS,
-): ToolDefinition<typeof readParameters, ReadToolDetails | undefined> {
-  const tool: ToolDefinition<
-    typeof readParameters,
-    ReadToolDetails | undefined
-  > = {
+): ToolDefinition<typeof readParameters, ReadDetails | undefined> {
+  const tool: ToolDefinition<typeof readParameters, ReadDetails | undefined> = {
     ...nativeRead,
     description:
       `${readDescription}\n\n` +
@@ -190,6 +190,7 @@ export function createReadTool(
       if (params.read_range && params.read_range[1] < params.read_range[0]) {
         return errorResult(
           "read_range end must be greater than or equal to start.",
+          { cause: "invalid_arguments" },
         );
       }
 
@@ -214,6 +215,7 @@ export function createReadTool(
             verdict.message
               ? `path rejected: ${verdict.message}`
               : "path rejected by tool policy.",
+            { cause: "policy_rejected", policyRule: verdict.policyRule },
           );
         }
       }
@@ -401,6 +403,7 @@ if (import.meta.vitest) {
         callContext(cwd),
       );
       expect(result.isError).toBe(true);
+      expect(result.details?.failure).toEqual({ cause: "invalid_arguments" });
       expect(result.structuredContent).toBe(
         "read_range end must be greater than or equal to start.",
       );
