@@ -269,10 +269,7 @@ export function createDelegateTool(
       const details = readSubAgentResult(result.details);
       if (!details) return renderSubAgentFallback(result, theme);
       const container = new Container();
-      renderAgentTree(details, container, expanded, theme, {
-        label: "Delegate",
-        header: "none",
-      });
+      renderAgentTree(details, container, expanded, theme);
       return container;
     },
   };

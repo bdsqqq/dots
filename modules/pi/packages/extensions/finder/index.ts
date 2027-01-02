@@ -227,10 +227,7 @@ export function createFinderTool(
       const details = readSubAgentResult(result.details);
       if (!details) return renderSubAgentFallback(result, theme);
       const container = new Container();
-      renderAgentTree(details, container, expanded, theme, {
-        label: "finder",
-        header: "none",
-      });
+      renderAgentTree(details, container, expanded, theme);
       return container;
     },
   };
@@ -533,10 +530,7 @@ if (import.meta.vitest) {
       };
 
       const container = new Container();
-      renderAgentTree(singleResult, container, false, mockTheme, {
-        label: "finder",
-        header: "none",
-      });
+      renderAgentTree(singleResult, container, false, mockTheme);
 
       const lines = container.render(80);
       const output = lines.join("\n");
@@ -545,9 +539,7 @@ if (import.meta.vitest) {
       expect(output).toContain("Found it in src/tools/grep.ts");
       expect(output).not.toContain("╰────");
 
-      renderAgentTree(singleResult, container, true, mockTheme, {
-        header: "none",
-      });
+      renderAgentTree(singleResult, container, true, mockTheme);
       expect(container.render(80).join("\n")).toContain("╰ ✓ Grep");
 
       // final output no longer needs a redundant summary label
@@ -577,10 +569,7 @@ if (import.meta.vitest) {
       };
 
       const container = new Container();
-      renderAgentTree(singleResult, container, false, mockTheme, {
-        label: "finder",
-        header: "none",
-      });
+      renderAgentTree(singleResult, container, false, mockTheme);
 
       const lines = container.render(80);
       const output = lines.join("\n");

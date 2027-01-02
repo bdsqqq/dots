@@ -250,10 +250,7 @@ export function createLibrarianTool(
       const details = readSubAgentResult(result.details);
       if (!details) return renderSubAgentFallback(result, theme);
       const container = new Container();
-      renderAgentTree(details, container, expanded, theme, {
-        label: "librarian",
-        header: "none",
-      });
+      renderAgentTree(details, container, expanded, theme);
       return container;
     },
   };

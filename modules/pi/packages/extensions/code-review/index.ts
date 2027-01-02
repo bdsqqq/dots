@@ -415,10 +415,7 @@ export function createCodeReviewTool(
         container.addChild(new Text(theme.fg("accent", summary), 0, 0));
       }
 
-      renderAgentTree(details, container, expanded, theme, {
-        label: "code_review",
-        header: "none",
-      });
+      renderAgentTree(details, container, expanded, theme);
       return container;
     },
   };

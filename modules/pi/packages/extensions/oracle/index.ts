@@ -262,10 +262,7 @@ export function createOracleTool(
       const details = readSubAgentResult(result.details);
       if (!details) return renderSubAgentFallback(result, theme);
       const container = new Container();
-      renderAgentTree(details, container, expanded, theme, {
-        label: "oracle",
-        header: "none",
-      });
+      renderAgentTree(details, container, expanded, theme);
       return container;
     },
   };
