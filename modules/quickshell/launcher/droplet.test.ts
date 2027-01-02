@@ -410,7 +410,7 @@ const tips = [10, 12, 16, 20, 23, 30, 35, 45.9, 60, 80, 100, 120, 145];
 
 test("leaning, there is nothing loose under it", () => {
   // wherever it is black it is black up to the bezel, at the handheld's own px. tall, its waist is in the way.
-  for (const tip of tips.filter((tip) => tip < 110)) for (const lean of [0, 3, 8, 14, 25, 40, -14, -40]) {
+  for (const tip of tips.filter((tip) => tip < 110)) for (const lean of [0, 0.02, 0.5, 1, 2, 3, 8, 14, 25, 40, -14, -40]) {
     const s = { ...dropTall(tip, 0), lean };
     for (let x = -200; x <= 200; x += 2 / 3) {
       let clear = false;
@@ -423,7 +423,7 @@ test("leaning, there is nothing loose under it", () => {
 });
 
 test("leaning, its front is smooth: no notch at the wall, nor a corner further out", () => {
-  for (const tip of tips) for (const lean of [3, 8, 14, 25, 40, -14, -40]) {
+  for (const tip of tips) for (const lean of [0.02, 0.5, 1, 2, 3, 8, 14, 25, 40, -14, -40]) {
     const s = { ...dropTall(tip, 0), lean };
     // the outline as seen from the bezel under the head, then walked in half px.
     const line: [number, number][] = [];
@@ -451,6 +451,16 @@ test("leaning, its front is smooth: no notch at the wall, nor a corner further o
   }
 });
 
+test("coming to rest, its foot doesn't jump as the lean goes", () => {
+  for (const tip of tips) for (const way of [1, -1]) {
+    const s = dropTall(tip, 0);
+    for (let x = -120; x <= 120; x += 1) for (const y of [0.5, 2, 5, 10]) {
+      const still = dropField(x, y, s), nearly = dropField(x, y, { ...s, lean: 0.011 * way });
+      assert.ok(Math.abs(nearly - still) < 0.05, `${tip} tall: ${nearly} then ${still} at ${x}, ${y}`);
+    }
+  }
+});
+
 test("a layer leans by its share: all at the bezel, none at the far end", () => {
   const s = bead(66);
   assert.equal(dropLay(0, s), 1);
@@ -466,5 +476,6 @@ test("liquidglass.frag has the same field", () => {
     "float flare = max(pourNeck.z * 0.5, 1.0);", "float wide = 2.0 * (pourDrop.z + pourNeck.z * 0.5);", "float past = (p.x - pourDrop.x) * way - pourDrop.z;",
     "float back = wide / (wide + tail);", "p.x = pourDrop.x + way * (pourDrop.z + back * past - ((flare + tail) / flare - back) * smin(-past, 0.0, 8.0));",
     "vec2 h = vec2(6.0, 0.0);", "vec2 v = vec2(0.0, 0.5);", "(pourLeant(p + h) - pourLeant(p - h)) / 12.0, pourLeant(p + v) - pourLeant(p - v)",
-    "return smin(p.y + 1.0, pourLeant(p) / max(smin(slope, 3.0, 1.0), 0.4), pourNeck.z);"]) assert.ok(src.includes(line), line);
+    "float by = smoothstep(0.01, 2.0, abs(pourLean));",
+    "return smin(p.y + 1.0, pourLeant(p) / mix(1.0, max(smin(slope, 3.0, 1.0), 0.4), by), pourNeck.z);"]) assert.ok(src.includes(line), line);
 });

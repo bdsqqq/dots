@@ -178,7 +178,9 @@ export function dropField(px: number, py: number, s: Drop): number {
   // drawn out it is no distance any more: back to px by its own slope, so rim and bevel keep their width.
   // along the edge it is measured over 12px: wherever the slope jumps, the outline would.
   const slope = Math.hypot((dropLeant(px + 6, py, s, lean) - dropLeant(px - 6, py, s, lean)) / 12, dropLeant(px, py + 0.5, s, lean) - dropLeant(px, py - 0.5, s, lean));
-  return dropMin(py + 1, dropLeant(px, py, s, lean) / Math.max(dropMin(slope, 3, 1), 0.4), s.foot);
+  // at rest the field isn't divided: it comes in over the first 2px of lean, or the foot jumps as it settles.
+  const by = dropSmooth((Math.abs(lean) - 0.01) / 1.99);
+  return dropMin(py + 1, dropLeant(px, py, s, lean) / (1 + (Math.max(dropMin(slope, 3, 1), 0.4) - 1) * by), s.foot);
 }
 
 /** the veil at the lower edge of one out of the bar's icon: black as it leaves the bar, the panel's own once it is that. */

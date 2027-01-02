@@ -159,7 +159,8 @@ float pourField(vec2 p) {
     vec2 h = vec2(6.0, 0.0);
     vec2 v = vec2(0.0, 0.5);
     float slope = length(vec2((pourLeant(p + h) - pourLeant(p - h)) / 12.0, pourLeant(p + v) - pourLeant(p - v)));
-    return smin(p.y + 1.0, pourLeant(p) / max(smin(slope, 3.0, 1.0), 0.4), pourNeck.z);
+    float by = smoothstep(0.01, 2.0, abs(pourLean));
+    return smin(p.y + 1.0, pourLeant(p) / mix(1.0, max(smin(slope, 3.0, 1.0), 0.4), by), pourNeck.z);
 }
 
 // one field for the whole stack: fill, normals, contact, shadow and rim all
