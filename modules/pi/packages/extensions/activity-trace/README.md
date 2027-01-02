@@ -20,7 +20,7 @@ a failed tool span gains `failureCause`, one code from a closed set. ok spans do
 
 - `policy_rejected`: a `tool-policy.json` rule rejected the call. stated by bash and read. also sets `policyRule`.
 - `invalid_arguments`: the tool ran and refused its own input: bash's timeout range and missing working directory, read's inverted `read_range`.
-- `timeout`, `aborted`, `nonzero_exit`, `signal_exit`, `spawn_error`: bash's existing process `errorKind`, restated. `aborted` also covers a background command aborted before it started.
+- `timeout`, `aborted`, `nonzero_exit`, `signal_exit`, `spawn_error`: bash's existing process `errorKind`, restated. `aborted` also covers a background command whose signal was already aborted when it was launched: bash spawns it, then checks the signal, kills it and returns the failure.
 - `not_executed`: the SDK never called `execute` (no `durationMs`): unknown tool, schema validation, a blocking `tool_call` hook, or an abort before start. the SDK reduces all four to text, so they stay one code.
 - `unknown`: the tool ran and failed without a valid statement. every thrown error lands here, including bash's failure to start a background command.
 
