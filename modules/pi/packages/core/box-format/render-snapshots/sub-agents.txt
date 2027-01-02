@@ -1,0 +1,935 @@
+=== finder, pending · 80 columns · collapsed and expanded
+
+ ● finder find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+
+=== finder, pending · 20 columns · collapsed and expanded
+
+ ● finder find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+
+=== finder, answer with a failed child call · 80 columns · collapsed
+
+ ✓ finder find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ … 39 rows omitted …
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ ╰ ✕ Grep /gutter/ in src/2
+ │ /tool-output for full raw result
+ ╰────
+
+=== finder, answer with a failed child call · 80 columns · expanded
+
+ ✓ finder find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ - src/file1.ts:1 renders a row
+ │ - src/file2.ts:2 renders a row
+ │ - src/file3.ts:3 renders a row
+ │ - src/file4.ts:4 renders a row
+ │ - src/file5.ts:5 renders a row
+ │ - src/file6.ts:6 renders a row
+ │ - src/file7.ts:7 renders a row
+ │ - src/file8.ts:8 renders a row
+ │ - src/file9.ts:9 renders a row
+ │ … 21 rows omitted …
+ │ - src/file31.ts:31 renders a row
+ │ - src/file32.ts:32 renders a row
+ │ - src/file33.ts:33 renders a row
+ │ - src/file34.ts:34 renders a row
+ │ - src/file35.ts:35 renders a row
+ │ - src/file36.ts:36 renders a row
+ │ - src/file37.ts:37 renders a row
+ │ - src/file38.ts:38 renders a row
+ │ - src/file39.ts:39 renders a row
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ Task: find where the transcript shell adds its status marker, its gutter and
+ │ its footer, then list every caller
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ │ /tool-output for full raw result
+ ╰────
+
+=== finder, answer with a failed child call · 20 columns · collapsed
+
+ ✓ finder find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ … 115 rows om...
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ ╰ ✕ Grep /gutte…
+ │ /tool-output fo…
+ ╰────
+
+=== finder, answer with a failed child call · 20 columns · expanded
+
+ ✓ finder find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ not in the
+ │ tools.
+ │
+ │ - src/file1.ts:1
+ │   renders a row
+ │ - src/file2.ts:2
+ │   renders a row
+ │ - src/file3.ts:3
+ │   renders a row
+ │ … 97 rows omi...
+ │   38 renders a
+ │   row
+ │ - src/file39.ts:
+ │   39 renders a
+ │   row
+ │ - src/file40.ts:
+ │   40 renders a
+ │   row
+ │
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ Task: find where
+ │ the transcript
+ │ … 5 rows omit...
+ │ caller
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== librarian, pending · 80 columns · collapsed and expanded
+
+ ● librarian find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+
+=== librarian, pending · 20 columns · collapsed and expanded
+
+ ● librarian find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+
+=== librarian, answer with a failed child call · 80 columns · collapsed
+
+ ✓ librarian find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ … 39 rows omitted …
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ ╰ ✕ Grep /gutter/ in src/2
+ │ /tool-output for full raw result
+ ╰────
+
+=== librarian, answer with a failed child call · 80 columns · expanded
+
+ ✓ librarian find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ - src/file1.ts:1 renders a row
+ │ - src/file2.ts:2 renders a row
+ │ - src/file3.ts:3 renders a row
+ │ - src/file4.ts:4 renders a row
+ │ - src/file5.ts:5 renders a row
+ │ - src/file6.ts:6 renders a row
+ │ - src/file7.ts:7 renders a row
+ │ - src/file8.ts:8 renders a row
+ │ - src/file9.ts:9 renders a row
+ │ … 21 rows omitted …
+ │ - src/file31.ts:31 renders a row
+ │ - src/file32.ts:32 renders a row
+ │ - src/file33.ts:33 renders a row
+ │ - src/file34.ts:34 renders a row
+ │ - src/file35.ts:35 renders a row
+ │ - src/file36.ts:36 renders a row
+ │ - src/file37.ts:37 renders a row
+ │ - src/file38.ts:38 renders a row
+ │ - src/file39.ts:39 renders a row
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ Task: find where the transcript shell adds its status marker, its gutter and
+ │ its footer, then list every caller
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ │ /tool-output for full raw result
+ ╰────
+
+=== librarian, answer with a failed child call · 20 columns · collapsed
+
+ ✓ librarian find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ … 115 rows om...
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ ╰ ✕ Grep /gutte…
+ │ /tool-output fo…
+ ╰────
+
+=== librarian, answer with a failed child call · 20 columns · expanded
+
+ ✓ librarian find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ not in the
+ │ tools.
+ │
+ │ - src/file1.ts:1
+ │   renders a row
+ │ - src/file2.ts:2
+ │   renders a row
+ │ - src/file3.ts:3
+ │   renders a row
+ │ … 97 rows omi...
+ │   38 renders a
+ │   row
+ │ - src/file39.ts:
+ │   39 renders a
+ │   row
+ │ - src/file40.ts:
+ │   40 renders a
+ │   row
+ │
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ Task: find where
+ │ the transcript
+ │ … 5 rows omit...
+ │ caller
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== oracle, pending · 80 columns · collapsed and expanded
+
+ ● oracle find where the transcript shell adds its status marker, its gutter
+ │ and its foote... (2 files)
+
+=== oracle, pending · 20 columns · collapsed and expanded
+
+ ● oracle find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote... (2
+ │ files)
+
+=== oracle, answer with a failed child call · 80 columns · collapsed
+
+ ✓ oracle find where the transcript shell adds its status marker, its gutter
+ │ and its foote... (2 files)
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ … 39 rows omitted …
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ ╰ ✕ Grep /gutter/ in src/2
+ │ /tool-output for full raw result
+ ╰────
+
+=== oracle, answer with a failed child call · 80 columns · expanded
+
+ ✓ oracle find where the transcript shell adds its status marker, its gutter
+ │ and its foote... (2 files)
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ - src/file1.ts:1 renders a row
+ │ - src/file2.ts:2 renders a row
+ │ - src/file3.ts:3 renders a row
+ │ - src/file4.ts:4 renders a row
+ │ - src/file5.ts:5 renders a row
+ │ - src/file6.ts:6 renders a row
+ │ - src/file7.ts:7 renders a row
+ │ - src/file8.ts:8 renders a row
+ │ - src/file9.ts:9 renders a row
+ │ … 21 rows omitted …
+ │ - src/file31.ts:31 renders a row
+ │ - src/file32.ts:32 renders a row
+ │ - src/file33.ts:33 renders a row
+ │ - src/file34.ts:34 renders a row
+ │ - src/file35.ts:35 renders a row
+ │ - src/file36.ts:36 renders a row
+ │ - src/file37.ts:37 renders a row
+ │ - src/file38.ts:38 renders a row
+ │ - src/file39.ts:39 renders a row
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ Task: find where the transcript shell adds its status marker, its gutter and
+ │ its footer, then list every caller
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ │ /tool-output for full raw result
+ ╰────
+
+=== oracle, answer with a failed child call · 20 columns · collapsed
+
+ ✓ oracle find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote... (2
+ │ files)
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ … 115 rows om...
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ ╰ ✕ Grep /gutte…
+ │ /tool-output fo…
+ ╰────
+
+=== oracle, answer with a failed child call · 20 columns · expanded
+
+ ✓ oracle find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote... (2
+ │ files)
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ not in the
+ │ tools.
+ │
+ │ - src/file1.ts:1
+ │   renders a row
+ │ - src/file2.ts:2
+ │   renders a row
+ │ - src/file3.ts:3
+ │   renders a row
+ │ … 97 rows omi...
+ │   38 renders a
+ │   row
+ │ - src/file39.ts:
+ │   39 renders a
+ │   row
+ │ - src/file40.ts:
+ │   40 renders a
+ │   row
+ │
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ Task: find where
+ │ the transcript
+ │ … 5 rows omit...
+ │ caller
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== code_review, pending · 80 columns · collapsed and expanded
+
+ ● code_review find where the transcript shell adds its status marker, its
+ │ gutter and... (2 files)
+
+=== code_review, pending · 20 columns · collapsed and expanded
+
+ ● code_review find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and... (2
+ │ files)
+
+=== code_review, answer with a failed child call · 80 columns · collapsed
+
+ ✓ code_review find where the transcript shell adds its status marker, its
+ │ gutter and... (2 files)
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ … 39 rows omitted …
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ ╰ ✕ Grep /gutter/ in src/2
+ │ /tool-output for full raw result
+ ╰────
+
+=== code_review, answer with a failed child call · 80 columns · expanded
+
+ ✓ code_review find where the transcript shell adds its status marker, its
+ │ gutter and... (2 files)
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ - src/file1.ts:1 renders a row
+ │ - src/file2.ts:2 renders a row
+ │ - src/file3.ts:3 renders a row
+ │ - src/file4.ts:4 renders a row
+ │ - src/file5.ts:5 renders a row
+ │ - src/file6.ts:6 renders a row
+ │ - src/file7.ts:7 renders a row
+ │ - src/file8.ts:8 renders a row
+ │ - src/file9.ts:9 renders a row
+ │ … 21 rows omitted …
+ │ - src/file31.ts:31 renders a row
+ │ - src/file32.ts:32 renders a row
+ │ - src/file33.ts:33 renders a row
+ │ - src/file34.ts:34 renders a row
+ │ - src/file35.ts:35 renders a row
+ │ - src/file36.ts:36 renders a row
+ │ - src/file37.ts:37 renders a row
+ │ - src/file38.ts:38 renders a row
+ │ - src/file39.ts:39 renders a row
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ Task: find where the transcript shell adds its status marker, its gutter and
+ │ its footer, then list every caller
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ │ /tool-output for full raw result
+ ╰────
+
+=== code_review, answer with a failed child call · 20 columns · collapsed
+
+ ✓ code_review find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and... (2
+ │ files)
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ … 115 rows om...
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ ╰ ✕ Grep /gutte…
+ │ /tool-output fo…
+ ╰────
+
+=== code_review, answer with a failed child call · 20 columns · expanded
+
+ ✓ code_review find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and... (2
+ │ files)
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ not in the
+ │ tools.
+ │
+ │ - src/file1.ts:1
+ │   renders a row
+ │ - src/file2.ts:2
+ │   renders a row
+ │ - src/file3.ts:3
+ │   renders a row
+ │ … 97 rows omi...
+ │   38 renders a
+ │   row
+ │ - src/file39.ts:
+ │   39 renders a
+ │   row
+ │ - src/file40.ts:
+ │   40 renders a
+ │   row
+ │
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ Task: find where
+ │ the transcript
+ │ … 5 rows omit...
+ │ caller
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== delegate, pending · 80 columns · collapsed and expanded
+
+ ● Delegate find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+
+=== delegate, pending · 20 columns · collapsed and expanded
+
+ ● Delegate find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+
+=== delegate, answer with a failed child call · 80 columns · collapsed
+
+ ✓ Delegate find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ … 39 rows omitted …
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ ╰ ✕ Grep /gutter/ in src/2
+ │ /tool-output for full raw result
+ ╰────
+
+=== delegate, answer with a failed child call · 80 columns · expanded
+
+ ✓ Delegate find where the transcript shell adds its status marker, its gutter
+ │ and its foote...
+ │ Found
+ │
+ │ the shell lives in the patch, not in the tools.
+ │
+ │ - src/file1.ts:1 renders a row
+ │ - src/file2.ts:2 renders a row
+ │ - src/file3.ts:3 renders a row
+ │ - src/file4.ts:4 renders a row
+ │ - src/file5.ts:5 renders a row
+ │ - src/file6.ts:6 renders a row
+ │ - src/file7.ts:7 renders a row
+ │ - src/file8.ts:8 renders a row
+ │ - src/file9.ts:9 renders a row
+ │ … 21 rows omitted …
+ │ - src/file31.ts:31 renders a row
+ │ - src/file32.ts:32 renders a row
+ │ - src/file33.ts:33 renders a row
+ │ - src/file34.ts:34 renders a row
+ │ - src/file35.ts:35 renders a row
+ │ - src/file36.ts:36 renders a row
+ │ - src/file37.ts:37 renders a row
+ │ - src/file38.ts:38 renders a row
+ │ - src/file39.ts:39 renders a row
+ │ - src/file40.ts:40 renders a row
+ │
+ │ conclusion: one shell owns the gutter.
+ │ Task: find where the transcript shell adds its status marker, its gutter and
+ │ its footer, then list every caller
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ │ /tool-output for full raw result
+ ╰────
+
+=== delegate, answer with a failed child call · 20 columns · collapsed
+
+ ✓ Delegate find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ … 115 rows om...
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ ╰ ✕ Grep /gutte…
+ │ /tool-output fo…
+ ╰────
+
+=== delegate, answer with a failed child call · 20 columns · expanded
+
+ ✓ Delegate find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and its
+ │ foote...
+ │ Found
+ │
+ │ the shell lives
+ │ in the patch,
+ │ not in the
+ │ tools.
+ │
+ │ - src/file1.ts:1
+ │   renders a row
+ │ - src/file2.ts:2
+ │   renders a row
+ │ - src/file3.ts:3
+ │   renders a row
+ │ … 97 rows omi...
+ │   38 renders a
+ │   row
+ │ - src/file39.ts:
+ │   39 renders a
+ │   row
+ │ - src/file40.ts:
+ │   40 renders a
+ │   row
+ │
+ │ conclusion: one
+ │ shell owns the
+ │ gutter.
+ │ Task: find where
+ │ the transcript
+ │ … 5 rows omit...
+ │ caller
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== code_review, comment summary · 80 columns · collapsed
+
+ ✓ code_review main..feature (1 file)
+ │ 3 comments: 2 high, 1 low
+ │ ### comment
+ │
+ │ - filename: src/a.ts
+ │ - start line: 3
+ │ … 25 rows omitted …
+ │ - text: problem on line 12
+ │ - why: it drops a row
+ │ - fix: keep the row
+ │ ╰ ✕ Grep /gutter/ in src/2
+ │ /tool-output for full raw result
+ ╰────
+
+=== code_review, comment summary · 80 columns · expanded
+
+ ✓ code_review main..feature (1 file)
+ │ 3 comments: 2 high, 1 low
+ │ ### comment
+ │
+ │ - filename: src/a.ts
+ │ - start line: 3
+ │ - end line: 3
+ │ - severity: high
+ │ - comment type: bug
+ │ - text: problem on line 3
+ │ - why: it drops a row
+ │ - fix: keep the row
+ │
+ │ ### comment
+ │
+ │ … 7 rows omitted …
+ │ - fix: keep the row
+ │
+ │ ### comment
+ │
+ │ - filename: src/a.ts
+ │ - start line: 12
+ │ - end line: 12
+ │ - severity: high
+ │ - comment type: bug
+ │ - text: problem on line 12
+ │ - why: it drops a row
+ │ - fix: keep the row
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ │ /tool-output for full raw result
+ ╰────
+
+=== code_review, comment summary · 20 columns · collapsed
+
+ ✓ code_review
+ │ main..feature (1
+ │ file)
+ │ 3 comments: 2
+ │ high, 1 low
+ │ ### comment
+ │
+ │ - filename:
+ │   src/a.ts
+ │ … 40 rows omi...
+ │   a row
+ │ - fix: keep the
+ │   row
+ │ ╰ ✕ Grep /gutte…
+ │ /tool-output fo…
+ ╰────
+
+=== code_review, comment summary · 20 columns · expanded
+
+ ✓ code_review
+ │ main..feature (1
+ │ file)
+ │ 3 comments: 2
+ │ high, 1 low
+ │ ### comment
+ │
+ │ - filename:
+ │   src/a.ts
+ │ - start line: 3
+ │ - end line: 3
+ │ - severity: high
+ │ - comment type:
+ │   bug
+ │ - text: problem
+ │   on line 3
+ │ - why: it drops
+ │   a row
+ │ … 22 rows omi...
+ │   src/a.ts
+ │ - start line: 12
+ │ - end line: 12
+ │ - severity: high
+ │ - comment type:
+ │   bug
+ │ - text: problem
+ │   on line 12
+ │ - why: it drops
+ │   a row
+ │ - fix: keep the
+ │   row
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== finder, running · 80 columns · collapsed
+
+ ● finder short query
+ │ partial answer
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ │ … 3 calls omitted
+ │ /tool-output for full raw result
+ ╰────
+
+=== finder, running · 80 columns · expanded
+
+ ● finder short query
+ │ partial answer
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ ╰────
+
+=== finder, running · 20 columns · collapsed
+
+ ● finder short
+ │ query
+ │ partial answer
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ … 3 calls omitt…
+ │ /tool-output fo…
+ ╰────
+
+=== finder, running · 20 columns · expanded
+
+ ● finder short
+ │ query
+ │ partial answer
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== finder, failed · 80 columns · collapsed
+
+ ✕ finder short query
+ │ [error] provider overloaded
+ │ partial answer
+ │ ╰ ✕ Grep /gutter/ in src/2
+ │ /tool-output for full raw result
+ ╰────
+
+=== finder, failed · 80 columns · expanded
+
+ ✕ finder short query
+ │ [error] provider overloaded
+ │ partial answer
+ │ ├ ✓ Grep /gutter/ in src/0
+ │ ├ ✓ Read src/file1.ts:1-40
+ │ ├ ✕ Grep /gutter/ in src/2
+ │ ├ ✓ Read src/file3.ts:1-40
+ │ ├ ✓ Grep /gutter/ in src/4
+ │ ╰ ✓ Read src/file5.ts:1-40
+ ╰────
+
+=== finder, failed · 20 columns · collapsed
+
+ ✕ finder short
+ │ query
+ │ [error] provider
+ │ overloaded
+ │ partial answer
+ │ ╰ ✕ Grep /gutte…
+ │ /tool-output fo…
+ ╰────
+
+=== finder, failed · 20 columns · expanded
+
+ ✕ finder short
+ │ query
+ │ [error] provider
+ │ overloaded
+ │ partial answer
+ │ ├ ✓ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✕ Grep /gutte…
+ │ ├ ✓ Read src/fi…
+ │ ├ ✓ Grep /gutte…
+ │ ╰ ✓ Read src/fi…
+ │ /tool-output fo…
+ ╰────
+
+=== finder, result without details · 80 columns · collapsed and expanded
+
+ ✓ finder short query
+ │ finder is unavailable
+ ╰────
+
+=== finder, result without details · 20 columns · collapsed and expanded
+
+ ✓ finder short
+ │ query
+ │ finder is
+ │ unavailable
+ ╰────

@@ -1,0 +1,97 @@
+=== loaded · 80 columns · collapsed and expanded
+
+ ✓ using review skill
+ │ skill loaded
+ ╰────
+
+=== loaded · 20 columns · collapsed and expanded
+
+ ✓ using review
+ │ skill
+ │ skill loaded
+ ╰────
+
+=== not found, long list · 80 columns · collapsed
+
+ ✕ using missing skill
+ │ skill "missing" not found.
+ │
+ │ skill-1
+ │ · ··· 14 more lines
+ │ skill-16
+ │ skill-17
+ │ skill-18
+ │ skill-19
+ │ skill-20
+ ╰────
+
+=== not found, long list · 80 columns · expanded
+
+ ✕ using missing skill
+ │ skill "missing" not found.
+ │
+ │ skill-1
+ │ skill-2
+ │ skill-3
+ │ skill-4
+ │ skill-5
+ │ skill-6
+ │ skill-7
+ │ skill-8
+ │ skill-9
+ │ skill-10
+ │ skill-11
+ │ skill-12
+ │ skill-13
+ │ skill-14
+ │ skill-15
+ │ skill-16
+ │ skill-17
+ │ skill-18
+ │ skill-19
+ │ skill-20
+ ╰────
+
+=== not found, long list · 20 columns · collapsed
+
+ ✕ using missing
+ │ skill
+ │ skill "missing"
+ │ not found.
+ │
+ │ · ··· 15 more l…
+ │ skill-16
+ │ skill-17
+ │ skill-18
+ │ skill-19
+ │ skill-20
+ ╰────
+
+=== not found, long list · 20 columns · expanded
+
+ ✕ using missing
+ │ skill
+ │ skill "missing"
+ │ not found.
+ │
+ │ skill-1
+ │ skill-2
+ │ skill-3
+ │ skill-4
+ │ skill-5
+ │ skill-6
+ │ skill-7
+ │ skill-8
+ │ skill-9
+ │ skill-10
+ │ skill-11
+ │ skill-12
+ │ skill-13
+ │ skill-14
+ │ skill-15
+ │ skill-16
+ │ skill-17
+ │ skill-18
+ │ skill-19
+ │ skill-20
+ ╰────

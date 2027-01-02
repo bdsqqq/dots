@@ -1,0 +1,204 @@
+=== web_search, 25 lines · 80 columns · collapsed and expanded
+
+ ✓ web_search find where the transcript shell adds its status marker, its
+ │ gutter and... [pi agent, tool renderer]
+ │ result 1 https://example.com/1
+ │ result 2 https://example.com/2
+ │ result 3 https://example.com/3
+ │ result 4 https://example.com/4
+ │ result 5 https://example.com/5
+ │ result 6 https://example.com/6
+ │ result 7 https://example.com/7
+ │ result 8 https://example.com/8
+ │ result 9 https://example.com/9
+ │ result 10 https://example.com/10
+ │ result 11 https://example.com/11
+ │ result 12 https://example.com/12
+ │ result 13 https://example.com/13
+ │ result 14 https://example.com/14
+ │ result 15 https://example.com/15
+ │ result 16 https://example.com/16
+ │ result 17 https://example.com/17
+ │ result 18 https://example.com/18
+ │ result 19 https://example.com/19
+ │ result 20 https://example.com/20
+ │ result 21 https://example.com/21
+ │ result 22 https://example.com/22
+ │ result 23 https://example.com/23
+ │ result 24 https://example.com/24
+ │ result 25 https://example.com/25
+ ╰────
+
+=== web_search, 25 lines · 20 columns · collapsed and expanded
+
+ ✓ web_search find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and...
+ │ [pi agent, tool
+ │ renderer]
+ │ result 1
+ │ https://example.
+ │ com/1
+ │ result 2
+ │ https://example.
+ │ com/2
+ │ result 3
+ │ https://example.
+ │ com/3
+ │ result 4
+ │ https://example.
+ │ com/4
+ │ result 5
+ │ https://example.
+ │ com/5
+ │ result 6
+ │ https://example.
+ │ com/6
+ │ result 7
+ │ https://example.
+ │ com/7
+ │ result 8
+ │ https://example.
+ │ com/8
+ │ result 9
+ │ https://example.
+ │ com/9
+ │ result 10
+ │ https://example.
+ │ com/10
+ │ result 11
+ │ https://example.
+ │ com/11
+ │ result 12
+ │ https://example.
+ │ com/12
+ │ result 13
+ │ https://example.
+ │ com/13
+ │ result 14
+ │ https://example.
+ │ com/14
+ │ result 15
+ │ https://example.
+ │ com/15
+ │ result 16
+ │ https://example.
+ │ com/16
+ │ result 17
+ │ https://example.
+ │ com/17
+ │ result 18
+ │ https://example.
+ │ com/18
+ │ result 19
+ │ https://example.
+ │ com/19
+ │ result 20
+ │ https://example.
+ │ com/20
+ │ result 21
+ │ https://example.
+ │ com/21
+ │ result 22
+ │ https://example.
+ │ com/22
+ │ result 23
+ │ https://example.
+ │ com/23
+ │ result 24
+ │ https://example.
+ │ com/24
+ │ result 25
+ │ https://example.
+ │ com/25
+ ╰────
+
+=== read_web_page, 25 lines · 80 columns · collapsed and expanded
+
+ ✓ read_web_page https://example.com/docs
+ │ paragraph 1 of the page
+ │ paragraph 2 of the page
+ │ paragraph 3 of the page
+ │ paragraph 4 of the page
+ │ paragraph 5 of the page
+ │ paragraph 6 of the page
+ │ paragraph 7 of the page
+ │ paragraph 8 of the page
+ │ paragraph 9 of the page
+ │ paragraph 10 of the page
+ │ paragraph 11 of the page
+ │ paragraph 12 of the page
+ │ paragraph 13 of the page
+ │ paragraph 14 of the page
+ │ paragraph 15 of the page
+ │ paragraph 16 of the page
+ │ paragraph 17 of the page
+ │ paragraph 18 of the page
+ │ paragraph 19 of the page
+ │ paragraph 20 of the page
+ │ paragraph 21 of the page
+ │ paragraph 22 of the page
+ │ paragraph 23 of the page
+ │ paragraph 24 of the page
+ │ paragraph 25 of the page
+ ╰────
+
+=== read_web_page, 25 lines · 20 columns · collapsed and expanded
+
+ ✓ read_web_page
+ │ https://example.
+ │ com/docs
+ │ paragraph 1 of
+ │ the page
+ │ paragraph 2 of
+ │ the page
+ │ paragraph 3 of
+ │ the page
+ │ paragraph 4 of
+ │ the page
+ │ paragraph 5 of
+ │ the page
+ │ paragraph 6 of
+ │ the page
+ │ paragraph 7 of
+ │ the page
+ │ paragraph 8 of
+ │ the page
+ │ paragraph 9 of
+ │ the page
+ │ paragraph 10 of
+ │ the page
+ │ paragraph 11 of
+ │ the page
+ │ paragraph 12 of
+ │ the page
+ │ paragraph 13 of
+ │ the page
+ │ paragraph 14 of
+ │ the page
+ │ paragraph 15 of
+ │ the page
+ │ paragraph 16 of
+ │ the page
+ │ paragraph 17 of
+ │ the page
+ │ paragraph 18 of
+ │ the page
+ │ paragraph 19 of
+ │ the page
+ │ paragraph 20 of
+ │ the page
+ │ paragraph 21 of
+ │ the page
+ │ paragraph 22 of
+ │ the page
+ │ paragraph 23 of
+ │ the page
+ │ paragraph 24 of
+ │ the page
+ │ paragraph 25 of
+ │ the page
+ ╰────

@@ -1,0 +1,60 @@
+=== web_search, 25 lines · 80 columns · collapsed and expanded
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225m␛[1mweb_search ␛[22m␛[39m␛[38;2;126;136;142mfind where the transcript shell adds its status marker, its       ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[38;2;126;136;142mgutter and...␛[39m␛[38;2;157;165;169m [pi agent, tool renderer]␛[39m                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m result 1 https://example.com/1                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 2 https://example.com/2                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 3 https://example.com/3                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 4 https://example.com/4                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 5 https://example.com/5                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 6 https://example.com/6                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 7 https://example.com/7                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 8 https://example.com/8                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 9 https://example.com/9                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 10 https://example.com/10                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 11 https://example.com/11                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 12 https://example.com/12                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 13 https://example.com/13                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 14 https://example.com/14                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 15 https://example.com/15                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 16 https://example.com/16                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 17 https://example.com/17                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 18 https://example.com/18                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 19 https://example.com/19                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 20 https://example.com/20                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 21 https://example.com/21                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 22 https://example.com/22                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 23 https://example.com/23                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 24 https://example.com/24                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 25 https://example.com/25                                             ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== read_web_page, 25 lines · 80 columns · collapsed and expanded
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225mread_web_page https://example.com/docs␛[39m                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 1 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 2 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 3 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 4 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 5 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 6 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 7 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 8 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 9 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 10 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 11 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 12 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 13 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 14 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 15 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 16 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 17 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 18 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 19 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 20 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 21 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 22 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 23 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 24 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 25 of the page                                                     ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
