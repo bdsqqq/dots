@@ -62,10 +62,10 @@ TestCase {
         glass.mapped = false
         glass.mapped = true
         tryCompare(view, "starts", count + 2)
-        compare(view.frameRegion.width, 866)
+        compare(view.frameRegion.width, 896)
         probe.configEvent()
         reply("ext")
-        compare(view.captureRegion.width, 866)
+        compare(view.captureRegion.width, 896)
         compare(view.starts, count + 2)
     }
 
@@ -84,8 +84,8 @@ TestCase {
     }
 
     function test_remap_counts_physical_pixels_data() {
-        return [{ tag: "halves", dpr: 1.5, pixels: 1299 * 1200 },
-                { tag: "quarters", dpr: 1.25, pixels: 1085 * 1000 }]
+        return [{ tag: "halves", dpr: 1.5, pixels: 1344 * 1200 },
+                { tag: "quarters", dpr: 1.25, pixels: 1280 * 1000 }]
     }
     function test_remap_counts_physical_pixels(row) {
         Design.Compositor.regionCapture = true
@@ -119,7 +119,7 @@ TestCase {
             Quickshell.captureWindow.devicePixelRatio = 2
             glass.mapped = true
             compare(view.starts, count + showing)
-            compare(view.sourceSize, Qt.size(1299, 1200))
+            compare(view.sourceSize, Qt.size(1344, 1200))
             Quickshell.captureWindow.devicePixelRatio = 1
             verify(glass.revealed)
             Quickshell.captureWindow.devicePixelRatio = 1.5
@@ -133,7 +133,7 @@ TestCase {
         glass.mapped = true
         const count = view.starts
         const texture = glass.texture
-        compare(view.frameRegion, Qt.rect(414, 0, 866, 800))
+        compare(view.frameRegion, Qt.rect(384, 0, 896, 800))
         view.parked = true
         Quickshell.screen.width = 800
         Quickshell.screen.height = 1280

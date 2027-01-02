@@ -156,6 +156,29 @@ ShellCase {
         compare(side(), without)
     }
     // ── the center's capture is for its cards
+    function test_cards_without_glass_are_not_there() {
+        Quickshell.blurs = Quickshell.shares = true
+        Quickshell.captures = false
+        ipc("notifications", "open")
+        rest()
+        const edge = find(host("notification-center").contentItem, i => i.target === list() && "hiddenTop" in i)
+        for (let i = 0; i < 14; i++) send()
+        tryVerify(() => side().mapped && list().contentHeight > list().height)
+        verify(!edge.active, "nor drawn by what blurs the list's ends")
+        // what takes input there: nothing in the list.
+        const at = list().mapToItem(null, list().width / 2, 60)
+        verify(!list().enabled)
+        side().landed = true
+        verify(list().visible && list().enabled)
+        tryVerify(() => edge.active)
+        // the capture ends under a finger: the list stays.
+        const f = finger(0, at.x, at.y)
+        side().landed = false
+        verify(list().visible && list().enabled)
+        f.up()
+        ipc("notifications", "close")
+        rest()
+    }
     function test_an_empty_center_waits_for_no_capture() {
         Quickshell.blurs = Quickshell.shares = true
         Quickshell.captures = false
@@ -167,12 +190,13 @@ ShellCase {
         // the first card waits for its glass, and nothing else does.
         send()
         tryVerify(() => side().mapped)
-        compare(list().opacity, 0)
+        verify(!list().visible)
+        verify(!list().enabled)
         wait(80)
-        compare(list().opacity, 0, "no frame yet")
+        verify(!list().visible, "no frame yet")
         compare(host("notification-center").slide.position, 1)
         side().landed = true
-        compare(list().opacity, 1)
+        verify(list().visible && list().enabled)
         // from then on it runs, so the next card never has an old frame behind
         // it, however long a new one would take.
         host("notification-center").history.clearAll()
@@ -181,7 +205,7 @@ ShellCase {
         send()
         tryVerify(() => host("notification-center").lensed)
         verify(side().mapped && side().active)
-        compare(list().opacity, 1)
+        verify(list().visible && list().enabled)
         ipc("notifications", "close")
         rest()
         verify(!side().mapped)
@@ -191,7 +215,7 @@ ShellCase {
         verify(!host("notification-center").slide.revealed)
         side().landed = true
         verify(host("notification-center").slide.revealed)
-        compare(list().opacity, 1)
+        verify(list().visible)
     }
     function test_a_niri_that_shares_nothing_leaves_the_center_its_capture() {
         for (const blurs of [true, false]) {

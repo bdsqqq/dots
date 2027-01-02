@@ -121,15 +121,18 @@ PanelWindow {
     property bool revealed: false
     function look(): void {
         if (!mapped) {
-            captures = revealed = false
+            captures = revealed = fresh = false
             return
         }
         if (lensed || !niriBlurs) captures = true
         if (!captures || snapshot.revealed) revealed = true
+        if (snapshot.revealed) fresh = true
     }
     onNiriBlursChanged: look()
     onLensedChanged: look()
-    readonly property bool glassFresh: !niriBlurs || snapshot.revealed
+    // latched, so a capture that ends takes no card from under a finger.
+    property bool fresh: false
+    readonly property bool glassFresh: !niriBlurs || fresh
 
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.
@@ -231,12 +234,10 @@ PanelWindow {
         mipmap: true
         // the softened band itself feeds the cards. leave a tap radius and
         // half a level-4 texel outside it, on an integral physical pixel.
-        // a 685-pixel strip at 1.25x changes rounding; 690 matches.
         compact: width * pixelRatio > 1024 && width * pixelRatio % 16 === 0 && region.width * pixelRatio <= 1024
         region: {
-            const step = Number.isInteger(pixelRatio * 2) ? 2 : 8
-            const columns = Math.ceil((center.columnWidth + Logic.edgeFadePast
-                + Math.max(Logic.edgeBlurMax, Logic.barBlurMax) + 8) / step) * step
+            const columns = Logic.captureSpan(center.columnWidth + Logic.edgeFadePast
+                + Math.max(Logic.edgeBlurMax, Logic.barBlurMax) + 8, pixelRatio)
             return Logic.glassAligned(width, height, pixelRatio) && width > columns
                 ? Qt.rect(width - columns, 0, columns, height) : Qt.rect(0, 0, 0, 0)
         }
@@ -623,7 +624,11 @@ PanelWindow {
             ListView {
                 id: list
                 objectName: "centerList"
-                opacity: center.glassFresh ? 1 : 0
+                // not by opacity: the ScrollEdge would still draw it, and it
+                // would take input. while mapped this only turns on, so no
+                // finger is on it when it does.
+                visible: center.glassFresh
+                enabled: visible
                 readonly property real inset: 10
                 x: center.sideGap - inset
                 y: titleRow.y + titleRow.height - topMargin

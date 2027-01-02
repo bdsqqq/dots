@@ -245,6 +245,7 @@ PanelWindow {
         readonly property int rows: Math.round(128 / pixelRatio)
         region: Logic.glassAligned(width, height, pixelRatio) && height * pixelRatio % 16 === 0 && height > rows
             && Math.round(rows * pixelRatio) === 128
+            && Logic.captureSpan(width, pixelRatio) === width
             && (bar.band + Math.max(Logic.edgeBlurMax, Logic.barBlurMax)) * pixelRatio + 8 <= 128
             ? Qt.rect(0, 0, width, rows) : Qt.rect(0, 0, 0, 0)
         // over a fullscreen game the bar keeps its last frame rather than

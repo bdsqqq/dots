@@ -67,21 +67,32 @@ ShellCase {
                 item.height = h
                 item.pixelRatio = 1.5
             }
-            compare(top.region, Qt.rect(0, 0, w, 85))
-            compare(Math.round(top.region.height * top.pixelRatio), 128)
+            // 1200 px would be padded: all of the output, by the other protocol.
+            compare(top.region, w === 1280 ? Qt.rect(0, 0, w, 85) : Qt.rect(0, 0, 0, 0))
             verify(top.compact)
-            compare(side.region, Qt.rect(w - 548, 0, 548, h))
+            compare(side.region, Qt.rect(w - 640, 0, 640, h))
             verify(side.compact)
         }
         top.height = 802
         compare(top.region.width, 0, "odd mip: capture the full output")
         side.pixelRatio = 1.25
-        compare(side.region.width, 552)
+        side.width = 1536
+        side.height = 960
+        compare(side.region.width, 768)
+        verify(side.compact)
         top.width = 1536
         top.height = 960
         top.pixelRatio = 1.25
         compare(top.region.height, 102)
         compare(Math.round(top.region.height * top.pixelRatio), 128)
+        // 3440 px: Qt would pad its rows, which niri refuses.
+        top.width = 2752
+        top.height = 1152
+        compare(top.region.width, 0)
+        side.width = 2752
+        side.height = 1152
+        compare(side.region.width * 1.25 * 4 % 256, 0)
+        verify(side.region.width > 0)
         side.pixelRatio = 1.3
         compare(side.region.width, 0, "don't round a fractional crop origin")
     }

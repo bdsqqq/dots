@@ -87,8 +87,7 @@ Item {
     property bool fromLeft: false
     // output-local logical pixels. keep it fixed until unmap or output change.
     property rect region: {
-        const step = Number.isInteger(pixelRatio * 2) ? 2 : 4
-        const span = Math.ceil(glassColumn / step) * step + 520
+        const span = Logic.captureSpan(glassColumn + 520, pixelRatio)
         return glassColumn > 0 && aligned && width > span
             ? Qt.rect(fromLeft ? 0 : width - span, 0, span, height)
             : Qt.rect(0, 0, 0, 0)

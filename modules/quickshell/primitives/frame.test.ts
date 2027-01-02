@@ -13,7 +13,7 @@ import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
 import { springSettled, springStep, type Spring } from "./knob.ts";
-import { bevelWidth, blendBevel, bridgeRim, edgeLightAlpha, fillCrop, hangingStack, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
+import { bevelWidth, blendBevel, bridgeRim, captureSpan, edgeLightAlpha, fillCrop, hangingStack, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -738,4 +738,14 @@ test("materialize reverses and retriggers with its velocity, and its optical pro
   const back = run(mid, 1, 0.5);
   assert.ok(Math.abs(back.xs[0]! - mid.x) < 0.05, "continuous");
   assert.ok(springSettled(back.s, 1, 0.002));
+});
+
+test("a captured region's rows need no padding", () => {
+  for (const scale of [1.25, 1.5]) {
+    for (let columns = 1; columns < 2000; columns++) {
+      const span = captureSpan(columns, scale);
+      assert.ok(span >= columns);
+      assert.equal((span * scale * 4) % 256, 0, `${columns} at ${scale}`);
+    }
+  }
 });
