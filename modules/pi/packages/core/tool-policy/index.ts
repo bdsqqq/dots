@@ -25,7 +25,7 @@ import { isPolicyRuleId } from "@bds_pi/tool-failure";
 type ToolPolicyPattern = string | string[];
 
 export interface ToolPolicyRule {
-  /** names the rule in telemetry; see `policyRuleIdentifier`. */
+  /** names the rule in telemetry, so unique in its file; see `policyRuleIdentifier`. */
   id?: string;
   tool: string;
   matches?: {
@@ -298,6 +298,18 @@ if (import.meta.vitest) {
       for (const id of ["", "Use Trash", "-rm", "x".repeat(49)])
         expect(rejectedBy([rule({ id })])).toBe(rejectedBy([rule()]));
     });
+  });
+
+  it("finds no two rules sharing an identifier in the repo's policy file", () => {
+    const rules: ToolPolicyRule[] = JSON.parse(
+      fs.readFileSync(
+        new URL("../../../tool-policy.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const identifiers = rules.map(policyRuleIdentifier);
+    expect(identifiers).not.toEqual([]);
+    expect(identifiers).toEqual([...new Set(identifiers)]);
   });
 
   describe("evaluateToolPolicy", () => {

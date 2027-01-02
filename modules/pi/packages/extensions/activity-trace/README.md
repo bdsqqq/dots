@@ -42,6 +42,8 @@ in the existing `tool_execution_end` handler, from `event.result.details.failure
 
 `policyRule` is the rule's `id` when the rule has one matching `^[a-z0-9][a-z0-9._-]{0,47}$`, otherwise `sha256:` plus 16 hex digits of a digest over the rule's `tool`, `matches` (keys sorted, single patterns as one-element lists) and `action`. `evaluateToolPolicy` returns it with a reject verdict; `policyRuleIdentifier` computes it.
 
+ids in `tool-policy.json` must be unique, or a span cannot say which rule rejected the call. a test in `packages/core/tool-policy` checks that no two rules in the file share an identifier; loading does not check, so a duplicate never disables the policy on a live host.
+
 - nothing in `tool-policy.json` has to change: the three reject rules get digests today.
 - reordering changes neither form. rewording `message` changes neither. editing a pattern changes the digest; an `id` survives it.
 - a digest is resolved by hashing the rules of the `tool-policy.json` revision in git at the span's time.
