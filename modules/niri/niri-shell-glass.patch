@@ -2744,7 +2744,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1519 @@
+@@ -0,0 +1,1639 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -2783,9 +2783,12 @@
 +use super::client::{ClientId, LayerConfigureProps, State as ClientState};
 +use super::Fixture;
 +use crate::niri::RedrawState;
++use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_manager_v1::NiriEdgeBlurManagerV1;
++use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_v1::NiriEdgeBlurV1;
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_manager_v1::NiriShellGlassManagerV1;
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_v1::NiriShellGlassV1;
 +use crate::protocols::shell_glass::VECTORS;
++use crate::render_helpers::edge_blur::WORK;
 +use crate::render_helpers::glass_timer::{LINES, SWITCH};
 +use crate::render_helpers::shaders::Shaders;
 +use crate::render_helpers::shell_glass::{
@@ -3736,6 +3739,123 @@
 +    FAIL_TO_ALLOCATE.set(false);
 +    let (early, late) = (alive[6..12].iter().max(), alive[54..].iter().max());
 +    assert!(late <= early, "{alive:?}");
++}
++
++/// A clear surface of the shell that asks for a blur, as the bar and the center do.
++fn blurring(scene: &mut Scene, height: u16) -> (WlSurface, NiriEdgeBlurV1) {
++    let surface = layer(
++        &mut scene.f,
++        scene.id,
++        Layer::Overlay,
++        "panel",
++        height,
++        [0; 4],
++    );
++    let client = scene.f.client(scene.id);
++    let globals = &client.state.globals;
++    let global = globals
++        .iter()
++        .find(|global| global.interface == "niri_edge_blur_manager_v1");
++    let registry = client.display.get_registry(&client.qh, ());
++    let manager: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 2, &client.qh, ());
++    let blur = manager.get_edge_blur(&surface, &client.qh, ());
++    (surface, blur)
++}
++
++#[test]
++fn egl_shell_glass_over_what_is_blurred() {
++    let bar = (48, [48., 24., 0., 0., 0.]);
++    let center = (790, [48., 24., 900., 1., 28.]);
++    for output in ["scale 1.5", "scale 1", "scale 1.5; transform \"90\""] {
++        for (height, band) in [bar, center] {
++            for own in [false, true] {
++                let what = format!("{output}, {band:?}, {own}");
++                // Over the top band, and where the output is narrow enough over the right one.
++                let lens = |x| with(pill(x, 14.), |lens| lens[3][0] = f32::from(u8::from(own)));
++                let mut scene = Scene::new(output);
++                let (surface, blur) = blurring(&mut scene, height);
++                let ask = |scene: &mut Scene, part: f64| {
++                    let [top, top_blur, right, _, right_blur] = band;
++                    blur.set(top, top_blur, right, part, right_blur);
++                    surface.commit();
++                    scene.f.double_roundtrip(scene.id);
++                };
++
++                scene.set(&[lens(300.)]);
++                let sharp = scene.fresh();
++                ask(&mut scene, 1.);
++                let blurred = scene.fresh();
++                let without_glass = scene.plain(&[lens(300.)]);
++                let logical = |x: f64, y: f64| {
++                    let scale = scene.output.current_scale().fractional_scale();
++                    let transform = scene.output.current_transform();
++                    let mode = scene.output.current_mode().unwrap().size;
++                    let at = Rectangle::<f64, Logical>::new((x, y).into(), (1., 1.).into());
++                    let at = at.to_physical_precise_round::<_, i32>(scale);
++                    let all = transform.transform_size(mode);
++                    let at = transform.invert().transform_rect_in(at, &all);
++                    (at.loc.x as usize, at.loc.y as usize)
++                };
++                // All lenses that share a copy refract what is below the blur, and one that refracts
++                // all that is below it refracts the blur.
++                let (mut of_sharp, mut of_below) = (0, 0);
++                for i in 0..160 {
++                    let (x, y) = logical(320. + f64::from(i), 27.);
++                    of_sharp += usize::from(blurred.at(x, y) != sharp.at(x, y));
++                    of_below += usize::from(blurred.at(x, y) != without_glass.at(x, y));
++                }
++                assert!(of_below > 100, "{what}: no glass, {of_below}");
++                if own {
++                    assert!(of_sharp > 40, "{what}: {of_sharp}");
++                } else {
++                    assert_eq!(of_sharp, 0, "{what}");
++                }
++                // Next to the glass is the blur.
++                let (x, y) = (0..200)
++                    .map(|i| logical(540. + f64::from(i), 24.))
++                    .find(|(x, y)| blurred.at(*x, *y) != sharp.at(*x, *y))
++                    .expect("no blur");
++                assert_eq!(blurred.at(x, y), without_glass.at(x, y), "{what}");
++
++                let mut screen = scene.screen();
++                scene.draw(&mut screen);
++                let check = |scene: &mut Scene, screen: &mut Screen, change: &str| {
++                    let (drawn, next) = scene.draw(screen);
++                    assert!(drawn, "{what}: {change}");
++                    assert_same(&next, &scene.fresh(), &format!("{what}: {change}"));
++                    COPIES.set(0);
++                    WORK.set([0; 2]);
++                    assert!(!scene.draw(screen).0, "{what}: {change}, at rest");
++                    assert_eq!((COPIES.get(), WORK.get()), (0, [0; 2]), "{what}: {change}");
++                };
++                for x in [151., 163., 240., 150.] {
++                    scene.move_window(x);
++                    check(&mut scene, &mut screen, "the window");
++                }
++                for x in [301., 340., 300.] {
++                    scene.set(&[lens(x)]);
++                    check(&mut scene, &mut screen, "the glass");
++                }
++                if band[2] > 0. {
++                    for part in [0.3, 0.8, 1.] {
++                        ask(&mut scene, part);
++                        check(&mut scene, &mut screen, "the blur");
++                    }
++                }
++                scene.move_window(190.);
++                scene.set(&[lens(330.)]);
++                check(&mut scene, &mut screen, "both");
++                blur.unset();
++                surface.commit();
++                scene.f.double_roundtrip(scene.id);
++                check(&mut scene, &mut screen, "no blur");
++                scene.move_window(150.);
++                scene.set(&[lens(300.)]);
++                check(&mut scene, &mut screen, "back");
++                assert_same(&scene.fresh(), &sharp, &what);
++            }
++        }
++    }
 +}
 +
 +#[test]
