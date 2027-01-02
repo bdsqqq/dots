@@ -798,23 +798,31 @@ if (import.meta.vitest) {
     };
   }
   /**
-   * The SDK stamps one span from several clock reads, so a stall between two of
-   * them shifts that span against its parent. Here all reads in one synchronous
-   * step agree, which leaves only the real order of events to compare.
+   * The SDK stamps a span from three reads in a row: performance, Date,
+   * performance. A stall between them shifts that span against its parent, so
+   * here reads in one synchronous step lie a fixed tick apart, which leaves only
+   * the real order of events to compare. Repeated Date reads follow real time:
+   * the SDK's lock retries spin on them.
    */
   function steadyClock() {
-    let step: number | undefined;
+    const TICK_MS = 0.001;
+    let time = 0;
+    let steady = false;
     const now = () => {
-      if (step === undefined) {
-        step = realNow();
-        queueMicrotask(() => (step = undefined));
-      }
-      return step;
+      time = Math.max(time + TICK_MS, steady ? 0 : realNow());
+      if (!steady) queueMicrotask(() => (steady = false));
+      steady = true;
+      return time;
     };
-    vi.spyOn(performance, "now").mockImplementation(now);
-    vi.spyOn(Date, "now").mockImplementation(() =>
-      Math.floor(performance.timeOrigin + now()),
-    );
+    let dateReads = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => {
+      dateReads = 0;
+      return now();
+    });
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      if (++dateReads > 1) steady = false;
+      return Math.floor(performance.timeOrigin + now());
+    });
   }
   async function fixture(options: FixtureOptions = {}) {
     steadyClock();
