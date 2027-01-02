@@ -107,7 +107,7 @@
 --- a/src/layer/mapped.rs
 +++ b/src/layer/mapped.rs
 @@ -15,6 +15,9 @@ use crate::render_helpers::background_effect::BackgroundEffectElement;
- use crate::render_helpers::edge_blur::EdgeBlurElement;
+ use crate::render_helpers::edge_blur::{Ask, EdgeBlurElement};
  use crate::render_helpers::renderer::NiriRenderer;
  use crate::render_helpers::shadow::ShadowRenderElement;
 +use crate::render_helpers::shell_glass::{
@@ -141,8 +141,8 @@
  
          let bob_offset = self.bob_offset();
          let location = location + bob_offset;
-@@ -280,12 +285,51 @@ impl MappedLayer {
-         })
+@@ -288,12 +293,51 @@ impl MappedLayer {
+         blur.into_iter().for_each(|element| push(element.into()));
      }
  
 +    /// Whether there is glass below the surface, if this target shows it.
@@ -179,7 +179,7 @@
 +
 +        let place = self.glass_place(location);
 +        with_states(self.surface.wl_surface(), |states| {
-+            glass.render_lenses(states, place, push)
++            glass.render_lenses(states, target, place, push)
 +        });
 +    }
 +
@@ -193,7 +193,7 @@
          push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
      ) {
          if ctx.target.should_block_out(self.rules.block_out_from) {
-@@ -293,7 +337,7 @@ impl MappedLayer {
+@@ -301,7 +345,7 @@ impl MappedLayer {
          }
  
          let scale = Scale::from(self.scale);
@@ -202,7 +202,7 @@
  
          let bob_offset = self.bob_offset();
          let location = location + bob_offset;
-@@ -309,7 +353,7 @@ impl MappedLayer {
+@@ -317,7 +361,7 @@ impl MappedLayer {
              let alpha = match popup {
                  PopupKind::Xdg(_) => alpha * popup_rules.opacity.unwrap_or(1.).clamp(0., 1.),
                  // IME popups aren't affected by the layer opacity.
@@ -235,7 +235,7 @@
  
      // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
      // particular, shaders will need to learn about the single pixel buffer. Also, it must be
-@@ -3075,6 +3079,7 @@ impl Niri {
+@@ -3079,6 +3083,7 @@ impl Niri {
              activation_state,
              mutter_x11_interop_state,
              edge_blur_state,
@@ -243,7 +243,7 @@
              #[cfg(test)]
              single_pixel_buffer_state,
  
-@@ -4981,9 +4986,14 @@ impl Niri {
+@@ -4986,9 +4991,14 @@ impl Niri {
                  ($layer:expr) => {{
                      for (mapped, geo) in self.lock_screen_layers(&layer_map, $layer) {
                          let loc = geo.loc.to_f64();
@@ -261,7 +261,7 @@
                      }
                  }};
              }
-@@ -4991,9 +5001,14 @@ impl Niri {
+@@ -4996,9 +5006,14 @@ impl Niri {
                  ($layer:expr) => {{
                      for (mapped, geo) in self.lock_screen_layers(&layer_map, $layer) {
                          let loc = geo.loc.to_f64();
@@ -279,7 +279,7 @@
                      }
                  }};
              }
-@@ -5144,6 +5159,8 @@ impl Niri {
+@@ -5149,6 +5164,8 @@ impl Niri {
              }};
          }
  
@@ -288,7 +288,7 @@
          // The overlay layer elements go next.
          push_popups_from_layer!(Layer::Overlay);
          push_normal_from_layer!(Layer::Overlay);
-@@ -5352,6 +5369,52 @@ impl Niri {
+@@ -5357,6 +5374,52 @@ impl Niri {
              })
      }
  
@@ -341,7 +341,7 @@
      fn render_layer_normal<R: NiriRenderer>(
          &self,
          mut ctx: RenderCtx<R>,
-@@ -5383,7 +5446,13 @@ impl Niri {
+@@ -5397,13 +5460,25 @@ impl Niri {
          for (i, (mapped, geo)) in layers.enumerate() {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
@@ -354,10 +354,9 @@
 +                mapped.render_shell_glass(glass, ctx.target, loc, &mut |elem| push(elem.into()));
 +            }
  
-             if let Some(last_hidden) = last_hidden {
-                 blurs.extend(mapped.render_edge_blur(ctx.target, loc));
-@@ -5393,6 +5462,12 @@ impl Niri {
-                     }
+             if Some(i) == last {
+                 if let Some(lowest) = lowest {
+                     lowest.render_edge_blur(mem::take(&mut asks), push);
                  }
              }
 +            if can_blur {
@@ -369,7 +368,7 @@
          }
      }
  
-@@ -5409,7 +5484,8 @@ impl Niri {
+@@ -5420,7 +5495,8 @@ impl Niri {
          for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
@@ -379,7 +378,7 @@
          }
      }
  
-@@ -6371,6 +6447,7 @@ impl Niri {
+@@ -6382,6 +6458,7 @@ impl Niri {
  
          let mut screencopy_state = mem::take(&mut self.screencopy_state);
  
@@ -387,7 +386,7 @@
          screencopy_state.with_queues_mut(arriving, |queue| {
              let (damage_tracker, screencopy) = queue.split();
              if let Some(screencopy) = screencopy {
-@@ -6431,6 +6508,7 @@ impl Niri {
+@@ -6442,6 +6519,7 @@ impl Niri {
              }
          });
  
@@ -1297,10 +1296,10 @@
  pub mod effect_buffer;
  pub mod framebuffer_effect;
 +pub mod glass_timer;
+ pub mod gpu_timer;
  pub mod gradient_fade_texture;
  pub mod memory;
- pub mod offscreen;
-@@ -47,6 +48,7 @@ pub mod resources;
+@@ -48,6 +49,7 @@ pub mod resources;
  pub mod shader_element;
  pub mod shaders;
  pub mod shadow;
@@ -1810,7 +1809,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,920 @@
+@@ -0,0 +1,923 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -2003,7 +2002,8 @@
 +#[derive(Default)]
 +struct DrawnLens {
 +    lens: Drawn<(Lens, Rectangle<f64, Logical>, f64)>,
-+    copy: Drawn<bool>,
++    /// By render target, as one that fails doesn't say how often another was tried.
++    copies: [Drawn<bool>; RenderTarget::COUNT],
 +}
 +
 +#[derive(Default)]
@@ -2076,6 +2076,7 @@
 +    pub fn render_lenses(
 +        &self,
 +        states: &SurfaceData,
++        target: RenderTarget,
 +        place: SurfacePlace,
 +        push: &mut dyn FnMut(ShellGlassElement),
 +    ) {
@@ -2129,16 +2130,17 @@
 +            });
 +            if own {
 +                let mipmaps = lens.blur() > 0.;
-+                drawn.copy.update(mipmaps, again);
++                let copy = &mut drawn.copies[target as usize];
++                copy.update(mipmaps, again);
 +                push(ShellGlassElement {
-+                    id: drawn.copy.id.clone(),
-+                    commit: drawn.copy.commit,
++                    id: copy.id.clone(),
++                    commit: copy.commit,
 +                    geometry: area,
 +                    frame: frame.number,
 +                    part: Part::Copy {
 +                        mipmaps,
 +                        shared,
-+                        tries: drawn.copy.tries.clone(),
++                        tries: copy.tries.clone(),
 +                    },
 +                });
 +            }
@@ -2733,7 +2735,7 @@
 +}
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -22,3 +22,6 @@ mod virtual_pointer;
+@@ -23,3 +23,6 @@ mod virtual_pointer;
  mod wake_prompt;
  mod window_controls;
  mod window_opening;
@@ -2742,7 +2744,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1501 @@
+@@ -0,0 +1,1639 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -2781,9 +2783,12 @@
 +use super::client::{ClientId, LayerConfigureProps, State as ClientState};
 +use super::Fixture;
 +use crate::niri::RedrawState;
++use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_manager_v1::NiriEdgeBlurManagerV1;
++use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_v1::NiriEdgeBlurV1;
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_manager_v1::NiriShellGlassManagerV1;
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_v1::NiriShellGlassV1;
 +use crate::protocols::shell_glass::VECTORS;
++use crate::render_helpers::edge_blur::WORK;
 +use crate::render_helpers::glass_timer::{LINES, SWITCH};
 +use crate::render_helpers::shaders::Shaders;
 +use crate::render_helpers::shell_glass::{
@@ -3630,6 +3635,24 @@
 +}
 +
 +#[test]
++fn egl_shell_glass_that_fails_in_a_capture_is_still_tried_on_screen() {
++    let whole = pill(300., 200.);
++    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
++        let mut scene = Scene::new("scale 1.5");
++        scene.set(&[lens]);
++        FAIL_TO_COPY.set(true);
++        scene.fresh_for(RenderTarget::ScreenCapture);
++        let mut screen = scene.screen();
++        COPIES.set(0);
++        for i in 0..8 {
++            assert_eq!(scene.draw(&mut screen).0, i < 4, "{i}");
++        }
++        assert_eq!(COPIES.get(), 4);
++        FAIL_TO_COPY.set(false);
++    }
++}
++
++#[test]
 +fn egl_shell_glass_that_keeps_failing_lets_captures_rest() {
 +    let whole = pill(300., 200.);
 +    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
@@ -3716,6 +3739,123 @@
 +    FAIL_TO_ALLOCATE.set(false);
 +    let (early, late) = (alive[6..12].iter().max(), alive[54..].iter().max());
 +    assert!(late <= early, "{alive:?}");
++}
++
++/// A clear surface of the shell that asks for a blur, as the bar and the center do.
++fn blurring(scene: &mut Scene, height: u16) -> (WlSurface, NiriEdgeBlurV1) {
++    let surface = layer(
++        &mut scene.f,
++        scene.id,
++        Layer::Overlay,
++        "panel",
++        height,
++        [0; 4],
++    );
++    let client = scene.f.client(scene.id);
++    let globals = &client.state.globals;
++    let global = globals
++        .iter()
++        .find(|global| global.interface == "niri_edge_blur_manager_v1");
++    let registry = client.display.get_registry(&client.qh, ());
++    let manager: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 2, &client.qh, ());
++    let blur = manager.get_edge_blur(&surface, &client.qh, ());
++    (surface, blur)
++}
++
++#[test]
++fn egl_shell_glass_over_what_is_blurred() {
++    let bar = (48, [48., 24., 0., 0., 0.]);
++    let center = (790, [48., 24., 900., 1., 28.]);
++    for output in ["scale 1.5", "scale 1", "scale 1.5; transform \"90\""] {
++        for (height, band) in [bar, center] {
++            for own in [false, true] {
++                let what = format!("{output}, {band:?}, {own}");
++                // Over the top band, and where the output is narrow enough over the right one.
++                let lens = |x| with(pill(x, 14.), |lens| lens[3][0] = f32::from(u8::from(own)));
++                let mut scene = Scene::new(output);
++                let (surface, blur) = blurring(&mut scene, height);
++                let ask = |scene: &mut Scene, part: f64| {
++                    let [top, top_blur, right, _, right_blur] = band;
++                    blur.set(top, top_blur, right, part, right_blur);
++                    surface.commit();
++                    scene.f.double_roundtrip(scene.id);
++                };
++
++                scene.set(&[lens(300.)]);
++                let sharp = scene.fresh();
++                ask(&mut scene, 1.);
++                let blurred = scene.fresh();
++                let without_glass = scene.plain(&[lens(300.)]);
++                let logical = |x: f64, y: f64| {
++                    let scale = scene.output.current_scale().fractional_scale();
++                    let transform = scene.output.current_transform();
++                    let mode = scene.output.current_mode().unwrap().size;
++                    let at = Rectangle::<f64, Logical>::new((x, y).into(), (1., 1.).into());
++                    let at = at.to_physical_precise_round::<_, i32>(scale);
++                    let all = transform.transform_size(mode);
++                    let at = transform.invert().transform_rect_in(at, &all);
++                    (at.loc.x as usize, at.loc.y as usize)
++                };
++                // All lenses that share a copy refract what is below the blur, and one that refracts
++                // all that is below it refracts the blur.
++                let (mut of_sharp, mut of_below) = (0, 0);
++                for i in 0..160 {
++                    let (x, y) = logical(320. + f64::from(i), 27.);
++                    of_sharp += usize::from(blurred.at(x, y) != sharp.at(x, y));
++                    of_below += usize::from(blurred.at(x, y) != without_glass.at(x, y));
++                }
++                assert!(of_below > 100, "{what}: no glass, {of_below}");
++                if own {
++                    assert!(of_sharp > 40, "{what}: {of_sharp}");
++                } else {
++                    assert_eq!(of_sharp, 0, "{what}");
++                }
++                // Next to the glass is the blur.
++                let (x, y) = (0..200)
++                    .map(|i| logical(540. + f64::from(i), 24.))
++                    .find(|(x, y)| blurred.at(*x, *y) != sharp.at(*x, *y))
++                    .expect("no blur");
++                assert_eq!(blurred.at(x, y), without_glass.at(x, y), "{what}");
++
++                let mut screen = scene.screen();
++                scene.draw(&mut screen);
++                let check = |scene: &mut Scene, screen: &mut Screen, change: &str| {
++                    let (drawn, next) = scene.draw(screen);
++                    assert!(drawn, "{what}: {change}");
++                    assert_same(&next, &scene.fresh(), &format!("{what}: {change}"));
++                    COPIES.set(0);
++                    WORK.set([0; 2]);
++                    assert!(!scene.draw(screen).0, "{what}: {change}, at rest");
++                    assert_eq!((COPIES.get(), WORK.get()), (0, [0; 2]), "{what}: {change}");
++                };
++                for x in [151., 163., 240., 150.] {
++                    scene.move_window(x);
++                    check(&mut scene, &mut screen, "the window");
++                }
++                for x in [301., 340., 300.] {
++                    scene.set(&[lens(x)]);
++                    check(&mut scene, &mut screen, "the glass");
++                }
++                if band[2] > 0. {
++                    for part in [0.3, 0.8, 1.] {
++                        ask(&mut scene, part);
++                        check(&mut scene, &mut screen, "the blur");
++                    }
++                }
++                scene.move_window(190.);
++                scene.set(&[lens(330.)]);
++                check(&mut scene, &mut screen, "both");
++                blur.unset();
++                surface.commit();
++                scene.f.double_roundtrip(scene.id);
++                check(&mut scene, &mut screen, "no blur");
++                scene.move_window(150.);
++                scene.set(&[lens(300.)]);
++                check(&mut scene, &mut screen, "back");
++                assert_same(&scene.fresh(), &sharp, &what);
++            }
++        }
++    }
 +}
 +
 +#[test]

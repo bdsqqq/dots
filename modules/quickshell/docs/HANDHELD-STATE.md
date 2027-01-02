@@ -30,7 +30,7 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 - **the black screen corners are always visible,** over games too. window corners are concentric with them.
 - **blur is niri's, glass is separate.** "go with this for "blur" in general. not to be confused with glass". a plain blur of what is behind a surface is drawn by niri in the same frame, never from the shell's capture ([MATERIAL.md](MATERIAL.md#blur-is-not-glass)).
 - **an app can never stop the shell's edge gestures.** only niri's own states may: locked, asleep, waking, lid, monitors off, screenshot, exit dialog, switcher, overview.
-- **edge blobs** start under the finger, never leave the bezel, and have no neck and no trail. lifting is the only way they go.
+- **edge blobs** are "pushed", his pick: a wide soft foot, a short trail, a front that gives. they start under the finger and never leave the bezel. lifting is the only way they go.
 - **the launcher's top blob follows the rule too.** up to where it lets go, at 100px, it is as it was.
 - **install as you go** once a slice's review is clean. never log him out, restart niri or interrupt a game.
 
