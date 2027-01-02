@@ -49,7 +49,7 @@ ShellCase {
         Quickshell.screen.width = 1280
         Quickshell.screen.height = 800
         Quickshell.blurs = false
-        Quickshell.parts = false
+        Quickshell.shares = false
         Quickshell.screen.name = "eDP-1"
         Quickshell.screens = [Quickshell.screen]
         shell.destroy()

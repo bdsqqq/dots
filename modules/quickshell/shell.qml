@@ -1,3 +1,8 @@
+// qtwayland takes a window whose frame callback is later than this (ms, 100 by
+// default) for hidden, and draws it again once that comes. niri is late when a
+// frame is, and sends a hidden window about one a second. only for the shell:
+// what it starts gets the environment from before.
+//@ pragma DefaultEnv QT_WAYLAND_FRAME_CALLBACK_TIMEOUT = 3000
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
@@ -827,10 +832,12 @@ ShellRoot {
             }
             // the center leaves the strip to the bar, which draws its band there.
             readonly property var center: root.centerOn(modelData)
-            centerBand: center && center.visible ? center.band : 0
-            centerProgress: center && center.visible ? center.edgeProgress : 0
-            centerSeam: center ? center.seamShown : false
-            centerPaints: center ? center.paints : false
+            // over niri's blur the center needs nothing of the bar (NotificationCenter.qml niriBlurs).
+            readonly property bool sharesBand: !!center && !center.niriBlurs
+            centerBand: sharesBand && center.visible ? center.band : 0
+            centerProgress: sharesBand && center.visible ? center.edgeProgress : 0
+            centerSeam: sharesBand && center.seamShown
+            centerPaints: sharesBand && center.paints
             centerPaintedTop: center ? center.paintedTop : 0
             centerPaintedBand: center ? center.paintedBand : 0
             onControlCenterToggled: root.toggle("controls", false, "bar")

@@ -224,9 +224,7 @@ PanelWindow {
             item.window = bar
             item.ask = Qt.binding(() => bar.isFullscreen ? null : {
                 topBand: pass.topBand, topBlurMax: pass.topBlurMax,
-                band: pass.band, progress: pass.progress, blurMax: pass.blurMax,
-                // what the center darkens, it blurs (NotificationCenter.qml niriBlurs).
-                part: bar.centerPaints ? 2 : 0, partWidth: bar.centerPaintedBand, partTop: bar.centerPaintedTop
+                band: pass.band, progress: pass.progress, blurMax: pass.blurMax
             })
         }
     }
@@ -311,6 +309,8 @@ PanelWindow {
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         readonly property real seamFade: 0
+        readonly property real seamTop: 0
+        readonly property real besides: 0
         // all of it, until the strip is the bar's; 0 would be none.
         readonly property real handoffBelow: !bar.blurred ? (bar.centerSeam ? bar.barHeight : 0)
             : bar.centerPaints ? Math.max(bar.centerPaintedTop, 0.001) : 0

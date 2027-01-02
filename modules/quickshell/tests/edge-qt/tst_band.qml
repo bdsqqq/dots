@@ -21,7 +21,8 @@ ShellCase {
         Quickshell.screen.width = 1280
         Quickshell.screen.height = 800
         Quickshell.blurs = false
-        Quickshell.parts = false
+        Quickshell.shares = false
+        Quickshell.captures = true
         Quickshell.screen.name = "eDP-1"
         Quickshell.screens = [Quickshell.screen]
         shell.destroy()
@@ -56,6 +57,7 @@ ShellCase {
 
         ipc("notifications", "open")
         rest()
+        // this niri leaves the center its capture, and the strip's part is the bar's.
         compare(blur().rightBand, pass().band)
         verify(blur().rightBand > 0)
         compare(blur().rightProgress, 1)
@@ -76,34 +78,30 @@ ShellCase {
     function sidePass() { return find(host("notification-center").contentItem, i => "blurMax" in i) }
     function sideVeil() { return find(host("notification-center").contentItem, i => "handoffBelow" in i) }
     function softened() { return find(host("notification-center").contentItem, i => i.sourceItem !== undefined && i.textureSize !== undefined && i.parent === sidePass().parent) }
+    function list() { return find(host("notification-center").contentItem, i => i.objectName === "centerList") }
     function test_niri_blurs_behind_the_center() {
-        Quickshell.blurs = Quickshell.parts = true
+        Quickshell.blurs = Quickshell.shares = true
         verify(!sideBlur().enabled)
         ipc("bar", "show")
         ipc("notifications", "open")
         rest()
-        side().texture = host("notification-center").contentItem
         compare(sideBlur().window, host("notification-center"))
         verify(sideBlur().enabled)
-        for (const [ask, p] of [["rightBand", "band"], ["rightProgress", "progress"], ["topBand", "topBand"]]) {
+        for (const [ask, p] of [["rightBand", "band"], ["rightProgress", "progress"], ["rightVeil", "veilMax"], ["topVeil", "topVeilMax"]])
             compare(sideBlur()[ask], sideVeil()[p], p)
-            compare(sidePass()[p], sideVeil()[p], p)
-        }
         compare(sideBlur().rightBlur, Logic.edgeBlurMax)
-        compare(sideBlur().topBlur, Logic.barBlurMax)
-        compare(sideBlur().part, 1)
-        compare(sideBlur().partTop, 32)
-        compare(sideBlur().partFade, 0)
-        compare(blur().part, 2)
-        for (const p of ["partTop", "partWidth"]) compare(blur()[p], sideBlur()[p], p)
-        // the veil alone, and no capture without a card.
+        compare(sideBlur().topBand, 0)
+        compare(sideBlur().seamEnd, 0)
+        // the veil alone, from the top, and no capture without a card.
         verify(sideVeil().visible)
+        compare(sideVeil().y, 0)
         verify(!softened().visible)
         verify(!sidePass().visible)
-        verify(!side().active)
+        verify(!side().mapped)
         // a card refracts the softened band, which still isn't painted.
         send()
-        tryVerify(() => side().active)
+        tryVerify(() => side().mapped && side().active)
+        side().texture = host("notification-center").contentItem
         verify(sidePass().visible)
         compare(softened().sourceItem, sidePass())
         verify(softened().hideSource)
@@ -116,22 +114,86 @@ ShellCase {
         host("notification-center").history.clearAll()
         tryVerify(() => !side().active)
         verify(!sidePass().visible)
-        // under the veil over a game it grows in from the strip.
+        // under the veil over a game it comes in from the strip.
         shell.niriState.fullscreen = true
         verify(!blur().enabled)
         verify(sideBlur().enabled)
-        compare(sideBlur().partFade, 48)
-        shell.niriState.fullscreen = false
+        compare(sideBlur().seamTop, 32)
+        compare(sideBlur().seamEnd, 48)
         ipc("bar", "hide")
         rest()
-        compare(sideBlur().partTop, 0)
-        compare(sideBlur().topBand, 0)
+        compare(sideBlur().seamEnd, 0)
+        shell.niriState.fullscreen = false
         ipc("notifications", "close")
         rest()
         verify(!sideBlur().enabled)
-        compare(blur().part, 0)
     }
-    function test_a_niri_without_parts_leaves_the_center_its_capture() {
+    // two windows can't commit together: whatever one does only once the other
+    // has, is a frame with neither or both.
+    function test_the_bar_hands_nothing_over() {
+        Quickshell.blurs = Quickshell.shares = true
+        ipc("bar", "show")
+        rest()
+        const asks = ["enabled", "topBand", "topBlur", "rightBand", "rightProgress", "rightBlur", "seamTop", "seamEnd"]
+        const draws = ["visible", "height", "band", "progress", "topBand", "handoffBelow", "handoffBand", "seamFade"]
+        const now = () => JSON.stringify([asks.map(p => blur()[p]), draws.map(p => p === "handoffBand" ? 0 : veil()[p])])
+        const alone = now(), moving = () => {
+            for (let i = 0; i < 60 && (i < 4 || host("notification-center").slide.active); i++) { compare(now(), alone); wait(8) }
+            rest()
+            compare(now(), alone)
+        }
+        ipc("notifications", "open")
+        moving()
+        ipc("notifications", "close")
+        moving()
+        // nor is the center's blur or veil about the strip, whose end it can't see.
+        ipc("notifications", "open")
+        rest()
+        const side = () => JSON.stringify([asks.map(p => sideBlur()[p]), sideVeil().y, sideVeil().height])
+        const without = side()
+        ipc("bar", "hide")
+        for (let i = 0; i < 60 && (i < 4 || bar().slide.active); i++) { compare(side(), without); wait(8) }
+        rest()
+        compare(side(), without)
+    }
+    // ── the center's capture is for its cards
+    function test_an_empty_center_waits_for_no_capture() {
+        Quickshell.blurs = Quickshell.shares = true
+        Quickshell.captures = false
+        ipc("notifications", "open")
+        compare(host("notification-center").slide.revealed, true)
+        rest()
+        verify(!side().mapped, "nothing to capture for")
+        verify(sideVeil().visible)
+        // the first card waits for its glass, and nothing else does.
+        send()
+        tryVerify(() => side().mapped)
+        compare(list().opacity, 0)
+        wait(80)
+        compare(list().opacity, 0, "no frame yet")
+        compare(host("notification-center").slide.position, 1)
+        side().landed = true
+        compare(list().opacity, 1)
+        // without a card it pauses, and isn't taken down while mapped.
+        host("notification-center").history.clearAll()
+        tryVerify(() => !side().active)
+        verify(side().mapped)
+        send()
+        tryVerify(() => side().active)
+        compare(list().opacity, 0, "its last frame is old")
+        tryCompare(list(), "opacity", 1)
+        ipc("notifications", "close")
+        rest()
+        verify(!side().mapped)
+        // with a card from the start, all of it waits, as before.
+        ipc("notifications", "open")
+        tryVerify(() => side().mapped)
+        verify(!host("notification-center").slide.revealed)
+        side().landed = true
+        verify(host("notification-center").slide.revealed)
+        compare(list().opacity, 1)
+    }
+    function test_a_niri_that_shares_nothing_leaves_the_center_its_capture() {
         for (const blurs of [true, false]) {
             Quickshell.blurs = blurs
             ipc("notifications", "open")
@@ -171,9 +233,11 @@ ShellCase {
         if (!e.visible || e.parent.opacity === 0 || px < 0 || py < 0 || px >= e.width || py >= e.height) return { rgb: 0, a: 0 }
         const right = Logic.edgeAt(e.width - px, e.band, e.progress, 0, e.veilMax).veil
         const top = (at) => Logic.edgeAt(at, e.topBand, 1, 0, e.topVeilMax).veil
-        const strip = top(e.origin.y), k = e.seamFade > 0 ? Logic.seamWeight(top(y), strip) : 1
-        const veil = e.seamFade > 0 ? right : Math.max(right, top(y)), window = (1 - k) * Math.max(right, strip)
+        const from = e.seamTop ?? e.origin.y, inSeam = e.seamFade > 0 && y >= from
+        const strip = top(from), k = inSeam ? Logic.seamWeight(top(y), strip) : 1
+        const veil = inSeam ? right : Math.max(right, top(y)), window = (1 - k) * Math.max(right, strip)
         if ("blurMax" in e) return { rgb: k * (1 - veil), a: k + window }
+        if (e.besides > 0) return { rgb: 0, a: 1 - (1 - k * veil - window) / (1 - top(y)) }
         if (e.handoffBelow > 0 && y >= e.handoffBelow && e.width - px < e.handoffBand) return { rgb: 0, a: 0 }
         return { rgb: 0, a: k * veil + window }
     }
@@ -182,7 +246,7 @@ ShellCase {
         const walk = (i) => { if ("topVeilMax" in i) all.push(i); for (const c of i.children) walk(c) }
         walk(host(name).contentItem)
         // what the cards alone refract isn't painted.
-        return host(name).visible ? all.filter(e => name === "bar" || !Quickshell.parts || !("blurMax" in e)) : []
+        return host(name).visible ? all.filter(e => name === "bar" || !Quickshell.shares || !("blurMax" in e)) : []
     }
     // white, 0..1, through all that both draw there.
     function light(x, y) {
@@ -205,9 +269,10 @@ ShellCase {
             const x = (px + 0.5) / scale, y = (py + 0.5) / scale
             const right = center.visible ? Logic.edgeAt(width - x, center.band, center.edgeProgress).veil : 0
             const top = (at) => bar().visible ? Logic.edgeAt(at, 48 * p, 1, 0, Logic.barVeilMax).veil : 0
+            const edge = Quickshell.shares ? 32 * p : strip
             let want = 1 - Math.max(right, top(y))
             // over a fullscreen window the center goes from it to its blur there.
-            if (shell.niriState.fullscreen && right > 0 && y > strip) want = Logic.seamComposite(1, 1, right, top(y), top(strip))
+            if (shell.niriState.fullscreen && right > 0 && y > edge) want = Logic.seamComposite(1, 1, right, top(y), top(edge))
             // with captures the center covers a bar below it that is on its way out.
             if (!Quickshell.blurs && right > 0 && !shell.barVisible && !above("bar", "notification-center")) want = 1 - right
             const got = light(x, y)
@@ -215,26 +280,25 @@ ShellCase {
                 console.info(what + ": " + Math.round(got * 255) + " of 255 at pixel " + px + "," + py + ", want " + Math.round(want * 255) + ", the bar at " + p.toFixed(2))
                 return false
             }
-            if (Quickshell.parts && !alike(what, x, y)) return false
+            if (Quickshell.shares && !alike(what, x, y)) return false
         }
         return true
     }
-    // niri blurs each of them behind the one that darkens it, by the same bands.
+    // niri blurs by the larger radius of the two, which has to be that of the veils.
     function alike(what, x, y) {
-        for (const name of ["bar", "notification-center"]) {
-            const isBar = name === "bar", ask = isBar ? blur() : sideBlur(), w = host(name)
-            const corner = w.width - x < ask.partWidth && y >= ask.partTop
-            const asked = w.visible && ask.enabled && (ask.part === 0 || corner === (ask.part === 1)) && y < w.height
-            const by = (right, progress, top) => asked ? Math.max(Logic.edgeAt(w.width - x, right, progress).radius, Logic.edgeAt(y, top, 1, Logic.barBlurMax).radius) : 0
-            const radius = by(ask.rightBand, ask.rightProgress, ask.topBand)
-            const veils = passes(name).filter(e => drawn(e, x, y).a > 0)
-            // over a game the bar only darkens.
-            const want = isBar && shell.niriState.fullscreen ? 0 : Math.max(0, ...veils.map(e => Math.max(
-                Logic.edgeAt(e.width - x + e.origin.x, e.band, e.progress).radius, Logic.edgeAt(y, e.topBand, 1, Logic.barBlurMax).radius)))
-            if (Math.abs(radius - want) > 0.1) {
-                console.info(what + ": " + name + " blurs " + radius.toFixed(2) + " at " + x + "," + y + ", its veil has " + want.toFixed(2))
-                return false
-            }
+        const center = host("notification-center"), game = shell.niriState.fullscreen
+        const ask = (w, b) => !w.visible || !b.enabled || y >= w.height ? 0
+            : (b.seamEnd > 0 && y < b.seamTop ? 0 : b.seamEnd > 0 ? Logic.seamWeight(Logic.edgeAt(y, b.seamEnd, 1).veil, Logic.edgeAt(b.seamTop, b.seamEnd, 1).veil) : 1)
+                * Math.max(Logic.edgeAt(w.width - x, b.rightBand, b.rightProgress, b.rightBlur).radius, Logic.edgeAt(y, b.topBand, 1, b.topBlur).radius)
+        const got = Math.max(ask(bar(), blur()), ask(center, sideBlur())), p = bar().slide.progress
+        const right = center.visible && center.revealed ? Logic.edgeAt(center.width - x, center.band, center.edgeProgress).radius : 0
+        const top = (at) => bar().visible ? Logic.edgeAt(at, 48 * p, 1, Logic.barBlurMax).radius : 0
+        const k = !game || top(0) === 0 ? 1 : y < 32 * p ? 0 : Logic.seamWeight(top(y), top(32 * p))
+        const want = Math.max(right * k, game ? 0 : top(y))
+        // the center's band starts on a whole pixel.
+        if (Math.abs(got - want) > 0.15) {
+            console.info(what + ": niri blurs " + got.toFixed(2) + " at " + x + "," + y + ", want " + want.toFixed(2))
+            return false
         }
         return true
     }
@@ -254,12 +318,12 @@ ShellCase {
             for (const state of ["center then bar", "held", "hiding", "hiding below"])
                 all.push({ tag: state + ", at " + scale.toFixed(2), state: state, blurs: true, texture: true, full: false, scale: scale, width: width, height: height })
         // and with the center's blur niri's too.
-        const parts = all.filter(d => d.blurs && !(d.scale && Number.isInteger(d.scale)))
-        return all.concat(parts.map(d => Object.assign({}, d, { tag: d.tag + ", both", parts: true })))
+        const shared = all.filter(d => d.blurs && !(d.scale && Number.isInteger(d.scale)))
+        return all.concat(shared.map(d => Object.assign({}, d, { tag: d.tag + ", both", shares: true })))
     }
     function test_the_right_band_is_darkened_once(d) {
         Quickshell.blurs = d.blurs
-        Quickshell.parts = d.parts ?? false
+        Quickshell.shares = d.shares ?? false
         shell.niriState.fullscreen = d.full
         const center = host("notification-center")
         capture().texture = bar().contentItem

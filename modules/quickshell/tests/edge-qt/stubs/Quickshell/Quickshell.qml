@@ -7,8 +7,8 @@ QtObject {
     property bool captures: false
     // the running niri blurs behind the bar (Wayland/EdgeBlur.qml).
     property bool blurs: false
-    // and can blur behind a part of a window.
-    property bool parts: false
+    // and blurs what several windows ask for once, with a seam.
+    property bool shares: false
     // told of each Process as it starts, so a test can answer for the machine.
     property var run: null
     property var screens: [root.screen]
