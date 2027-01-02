@@ -452,6 +452,9 @@ importers:
       '@bds_pi/fs':
         specifier: workspace:*
         version: link:../fs
+      '@bds_pi/tool-failure':
+        specifier: workspace:*
+        version: link:../tool-failure
     devDependencies:
       vitest:
         specifier: ^5.1.0
