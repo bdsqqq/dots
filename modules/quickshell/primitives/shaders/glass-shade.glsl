@@ -9,6 +9,7 @@
 
 // soft drop shadow plus a tight dark contour hugging the edge
 float shadowAt(vec2 p) {
+    if (shadow <= 0.0) return 0.0;
     float d1 = mapAll(p - shadowOffset);
     float s1 = 1.0 - smoothstep(-shadowRadius * 0.45, shadowRadius, d1);
     float d0 = mapAll(p);
@@ -56,15 +57,24 @@ float materialVeil(vec2 p, float m) {
     return attached ? v : v * m;
 }
 
+// this deep the glass is flat: no bevel is wider than bevel.x, and the glare
+// and the rim are gone.
+float flatFrom() {
+    return max(max(bevel.x, 1.0), glareRadius * 3.0) + 2.0;
+}
+
 // shade's bevel math is mirrored by bevelSample in ../frame.test.ts, which
 // pins it smooth across a merged join; change them together.
 vec3 shade(vec2 p, float dU, float v, float m) {
     float dIn = max(-dU, 0.0);
-    float w = bevelAt(p);
+    // most of a panel: one sample, under the contact shade and the veil. the rest
+    // would come to the same there, so nothing shows where it starts.
+    bool isFlat = dIn >= flatFrom();
+    float w = isFlat ? 1.0 : bevelAt(p);
     float thickness = bevel.z * w;
 
     vec2 n2 = vec2(0.0);
-    if (dIn < max(w, glareRadius * 3.0) + 2.0) {
+    if (!isFlat && dIn < max(w, glareRadius * 3.0) + 2.0) {
         vec2 gr = grad(p);
         float gl = length(gr);
         if (gl > 1e-6) n2 = gr / gl;    // outward 2d normal
@@ -87,9 +97,11 @@ vec3 shade(vec2 p, float dU, float v, float m) {
 
     // snell: the ray bends inward; past the middle it samples the far side,
     // which is the mirrored rim
-    vec3 I = vec3(0.0, 0.0, -1.0);
-    vec3 R0 = refract(I, N, 1.0 / ior);
-    vec2 d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction * m;
+    vec2 d0 = vec2(0.0);
+    if (!isFlat) {
+        vec3 R0 = refract(vec3(0.0, 0.0, -1.0), N, 1.0 / ior);
+        d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction * m;
+    }
 
     vec3 raw = bgAt(p + d0);
     vec3 c = raw;
@@ -99,14 +111,14 @@ vec3 shade(vec2 p, float dU, float v, float m) {
     float cosT = clamp(N.z, 0.0, 1.0);
     float F = F0 + (1.0 - F0) * pow(1.0 - cosT, 3.0);
     float fa = clamp(F * fresnel * m, 0.0, 1.0);
-    if (fa > 0.002) {
+    if (!isFlat && fa > 0.002) {
         vec3 env = bgAt(p + n2 * (dIn * 1.6 + w * 0.35));
         c = mix(c, env, fa);
     }
 
     // contact shade refracted into the bevel: a thin darker ring at the edge
     if (contact > 0.001) {
-        float dS = mapAll(p + d0);
+        float dS = isFlat ? dU : mapAll(p + d0);
         float band = max(shadowRadius * 0.16, 2.0);
         float cs = dS < 0.0 ? exp(dS / band) : 1.0 - smoothstep(0.0, shadowRadius * 0.5, dS);
         cs = max(cs, exp(-dIn / max(band * 0.55, 1.2)) * 0.85);
@@ -125,6 +137,7 @@ vec3 shade(vec2 p, float dU, float v, float m) {
     // a null source), then darken. a stained bevel stays black over white.
     float lift = hasBackdrop > 0.5 ? tintVeil.z * (1.0 - v) * m : 0.0;
     c = mix(clamp(c, 0.0, 1.0), vec3(1.0), lift) * (1.0 - v);
+    if (isFlat) return clamp(c, 0.0, 1.0);
 
     // last, a white 1px inner rim: brightest top-left and along the bottom,
     // quiet on the sides, mostly hidden by a dark veil. no wallpaper in it.
