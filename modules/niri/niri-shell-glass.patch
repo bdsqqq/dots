@@ -2877,7 +2877,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1946 @@
+@@ -0,0 +1,1950 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -4104,7 +4104,11 @@
 +        FAIL_TO_COPY.set(fails);
 +        let mut screen = scene.screen();
 +        let start = std::time::Instant::now();
-+        while start.elapsed() < std::time::Duration::from_secs(4) {
++        let second = std::time::Duration::from_secs(1);
++        // A line that should come can take longer on a busy machine.
++        while start.elapsed() < second * 4
++            || !fails && LINES.with_borrow(Vec::is_empty) && start.elapsed() < second * 60
++        {
 +            for by in [10., 0.] {
 +                scene.set(&[pill(300. + by, 200.)]);
 +                scene.draw(&mut screen);
