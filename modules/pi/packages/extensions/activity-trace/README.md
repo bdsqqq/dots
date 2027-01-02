@@ -44,10 +44,11 @@ in the existing `tool_execution_end` handler, from `event.result.details.failure
 
 ids in `tool-policy.json` must be unique, or a span cannot say which rule rejected the call. a test in `packages/core/tool-policy` checks that no two rules in the file share an identifier; loading does not check, so a duplicate never disables the policy on a live host.
 
-- nothing in `tool-policy.json` has to change: the three reject rules get digests today.
+- the three reject rules in `tool-policy.json` have ids: `git-add-all`, `force-push` and `rm`. spans from before they were added carry digests.
+- a rule without an id still works: it gets a digest.
 - reordering changes neither form. rewording `message` changes neither. editing a pattern changes the digest; an `id` survives it.
 - a digest is resolved by hashing the rules of the `tool-policy.json` revision in git at the span's time.
-- giving the live rules ids (`git-add-all`, `force-push`, `rm`) makes spans readable without that lookup. that edits a file live on every host and switches those rules from digest to id once, so it is a separate, owner-approved change.
+- an id makes spans readable without that lookup. giving one to a rule that lacks it edits a file live on every host and switches that rule from digest to id once, so it is a separate, owner-approved change.
 - index was rejected: inserting a rule renumbers every later one. the pattern text was rejected: it is outside the diagnostic alphabet and unbounded.
 
 ### from a failed span to its error text
