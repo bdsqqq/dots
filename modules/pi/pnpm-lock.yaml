@@ -690,6 +690,9 @@ importers:
 
   packages/extensions/read-web-page:
     dependencies:
+      '@bds_pi/box-format':
+        specifier: workspace:*
+        version: link:../../core/box-format
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
@@ -796,6 +799,9 @@ importers:
 
   packages/extensions/web-search:
     dependencies:
+      '@bds_pi/box-format':
+        specifier: workspace:*
+        version: link:../../core/box-format
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config

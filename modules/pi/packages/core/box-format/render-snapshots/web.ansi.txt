@@ -1,4 +1,19 @@
-=== web_search, 25 lines · 80 columns · collapsed and expanded
+=== web_search, 25 lines · 80 columns · collapsed
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225m␛[1mweb_search ␛[22m␛[39m␛[38;2;126;136;142mfind where the transcript shell adds its status marker, its       ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[38;2;126;136;142mgutter and...␛[39m␛[38;2;157;165;169m [pi agent, tool renderer]␛[39m                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m result 1 https://example.com/1                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 2 https://example.com/2                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m result 3 https://example.com/3                                               ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[2m· ··· 17 more lines␛[0m                                                          ⏎
+ ␛[38;2;157;165;169m│␛[39m result 21 https://example.com/21                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 22 https://example.com/22                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 23 https://example.com/23                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 24 https://example.com/24                                             ⏎
+ ␛[38;2;157;165;169m│␛[39m result 25 https://example.com/25                                             ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== web_search, 25 lines · 80 columns · expanded
 ⏎
  ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225m␛[1mweb_search ␛[22m␛[39m␛[38;2;126;136;142mfind where the transcript shell adds its status marker, its       ⏎
  ␛[38;2;157;165;169m│␛[39m ␛[38;2;126;136;142mgutter and...␛[39m␛[38;2;157;165;169m [pi agent, tool renderer]␛[39m                                      ⏎
@@ -29,7 +44,21 @@
  ␛[38;2;157;165;169m│␛[39m result 25 https://example.com/25                                             ⏎
  ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
 
-=== read_web_page, 25 lines · 80 columns · collapsed and expanded
+=== read_web_page, 25 lines · 80 columns · collapsed
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225mread_web_page https://example.com/docs␛[39m                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 1 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 2 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 3 of the page                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[2m· ··· 17 more lines␛[0m                                                          ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 21 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 22 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 23 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 24 of the page                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m paragraph 25 of the page                                                     ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== read_web_page, 25 lines · 80 columns · expanded
 ⏎
  ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225mread_web_page https://example.com/docs␛[39m                                       ⏎
  ␛[38;2;157;165;169m│␛[39m paragraph 1 of the page                                                      ⏎

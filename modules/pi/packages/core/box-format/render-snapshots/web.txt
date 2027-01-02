@@ -1,4 +1,19 @@
-=== web_search, 25 lines · 80 columns · collapsed and expanded
+=== web_search, 25 lines · 80 columns · collapsed
+
+ ✓ web_search find where the transcript shell adds its status marker, its
+ │ gutter and... [pi agent, tool renderer]
+ │ result 1 https://example.com/1
+ │ result 2 https://example.com/2
+ │ result 3 https://example.com/3
+ │ · ··· 17 more lines
+ │ result 21 https://example.com/21
+ │ result 22 https://example.com/22
+ │ result 23 https://example.com/23
+ │ result 24 https://example.com/24
+ │ result 25 https://example.com/25
+ ╰────
+
+=== web_search, 25 lines · 80 columns · expanded
 
  ✓ web_search find where the transcript shell adds its status marker, its
  │ gutter and... [pi agent, tool renderer]
@@ -29,7 +44,28 @@
  │ result 25 https://example.com/25
  ╰────
 
-=== web_search, 25 lines · 20 columns · collapsed and expanded
+=== web_search, 25 lines · 20 columns · collapsed
+
+ ✓ web_search find
+ │ where the
+ │ transcript shell
+ │ adds its status
+ │ marker, its
+ │ gutter and...
+ │ [pi agent, tool
+ │ renderer]
+ │ result 1
+ │ https://example.
+ │ com/1
+ │ · ··· 67 more l…
+ │ https://example.
+ │ com/24
+ │ result 25
+ │ https://example.
+ │ com/25
+ ╰────
+
+=== web_search, 25 lines · 20 columns · expanded
 
  ✓ web_search find
  │ where the
@@ -116,7 +152,21 @@
  │ com/25
  ╰────
 
-=== read_web_page, 25 lines · 80 columns · collapsed and expanded
+=== read_web_page, 25 lines · 80 columns · collapsed
+
+ ✓ read_web_page https://example.com/docs
+ │ paragraph 1 of the page
+ │ paragraph 2 of the page
+ │ paragraph 3 of the page
+ │ · ··· 17 more lines
+ │ paragraph 21 of the page
+ │ paragraph 22 of the page
+ │ paragraph 23 of the page
+ │ paragraph 24 of the page
+ │ paragraph 25 of the page
+ ╰────
+
+=== read_web_page, 25 lines · 80 columns · expanded
 
  ✓ read_web_page https://example.com/docs
  │ paragraph 1 of the page
@@ -146,7 +196,23 @@
  │ paragraph 25 of the page
  ╰────
 
-=== read_web_page, 25 lines · 20 columns · collapsed and expanded
+=== read_web_page, 25 lines · 20 columns · collapsed
+
+ ✓ read_web_page
+ │ https://example.
+ │ com/docs
+ │ paragraph 1 of
+ │ the page
+ │ paragraph 2 of
+ │ · ··· 42 more l…
+ │ the page
+ │ paragraph 24 of
+ │ the page
+ │ paragraph 25 of
+ │ the page
+ ╰────
+
+=== read_web_page, 25 lines · 20 columns · expanded
 
  ✓ read_web_page
  │ https://example.
