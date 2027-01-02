@@ -1,5 +1,6 @@
 [
   {
+    "id": "git-add-all",
     "tool": "Bash",
     "matches": {
       "cmd": [
@@ -24,6 +25,7 @@
     "message": "stage files explicitly with 'git add <file>' — unstaged changes may not be yours"
   },
   {
+    "id": "force-push",
     "tool": "Bash",
     "matches": {
       "cmd": ["*git push --force*", "*git push -f*", "*--force-with-lease*"]
@@ -32,6 +34,7 @@
     "message": "never force push. if diverged: 'git fetch origin && git rebase origin/main && git push'"
   },
   {
+    "id": "rm",
     "tool": "Bash",
     "matches": { "cmd": ["rm *", "* && rm *", "* || rm *", "* ; rm *"] },
     "action": "reject",
