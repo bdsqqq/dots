@@ -282,9 +282,6 @@ importers:
 
   packages/core/box-format:
     dependencies:
-      '@bds_pi/box-chrome':
-        specifier: workspace:*
-        version: link:../box-chrome
       '@bds_pi/show':
         specifier: workspace:*
         version: link:../show
