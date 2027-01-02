@@ -10,35 +10,37 @@ generation spans cover turn setup through normalized assistant completion, not H
 
 when admission drops an operation, everything under it is lost with it: nested calls of a dropped tool, and the generation and tools of a dropped turn, are skipped, never attached to another ancestor. recorded spans therefore always have a recorded parent, but a truncated activity is incomplete rather than mis-shaped. `spansDropped` on the activity completion counts both the admission losses and the work skipped under them; check it before reading a tree as complete. compaction and UI waits attach to the activity itself, so they are subject only to their own admission. a tool's outcome follows the SDK's finalized result: one that returns successfully after an abort is `ok`, and `cancelled` means it failed while the agent signal was aborted. `agentAborted` marks every tool that ended under an aborted signal; neither field proves the tool stopped early.
 
-## tool failure causes (design, not built yet)
+## tool failure causes
 
-today a policy rejection, a missing working directory and a crash all end as `failureCategory: "tool_error"`. the span stays small because the session file already holds the result: this extension exists to "explain completed work without copying bodies into telemetry or adding model context". a cause is new information in queryable form, so it belongs on the span; the error text is a copy, so it does not.
+`failureCategory` cannot tell failures apart: a policy rejection, a missing working directory and a crash are all `tool_error`. `failureCause` can. the span stays small because the session file already holds the result: this extension exists to "explain completed work without copying bodies into telemetry or adding model context". a cause is new information in queryable form, so it belongs on the span; the error text is a copy, so it does not.
 
 ### the cause
 
-a failed tool span gains `failureCause`, one code from a closed set. ok spans do not carry it.
+a failed tool span gains `failureCause`, one code from a closed set. ok spans do not carry it, nor do calls closed `interrupted` before they ended.
 
 - `policy_rejected`: a `tool-policy.json` rule rejected the call. stated by bash and read. also sets `policyRule`.
 - `invalid_arguments`: the tool ran and refused its own input: bash's timeout range and missing working directory, read's inverted `read_range`.
-- `timeout`, `aborted`, `nonzero_exit`, `signal_exit`, `spawn_error`: bash's existing process `errorKind`, restated.
+- `timeout`, `aborted`, `nonzero_exit`, `signal_exit`, `spawn_error`: bash's existing process `errorKind`, restated. `aborted` also covers a background command aborted before it started.
 - `not_executed`: the SDK never called `execute` (no `durationMs`): unknown tool, schema validation, a blocking `tool_call` hook, or an abort before start. the SDK reduces all four to text, so they stay one code.
-- `unknown`: the tool ran and failed without a valid statement. every thrown error lands here.
+- `unknown`: the tool ran and failed without a valid statement. every thrown error lands here, including bash's failure to start a background command.
 
 precedence: a valid statement, else `not_executed` when `durationMs` is absent, else `unknown`. `failureCategory` and `outcome` keep their current values and rules; `cancelled` still comes from the agent signal, and the cause sits beside it.
 
 ### how a tool states it
 
-one contract in a new core package (`packages/core/tool-failure`): the cause list, a helper that builds the failed result, and the validator this extension reads with. the statement is `details.failure = { cause, policyRule? }` on a returned result with `isError: true`.
+one contract in `packages/core/tool-failure`: the cause list, a helper that builds the failed result, and the validator this extension reads with. the statement is `details.failure = { cause, policyRule? }` on a returned result with `isError: true`.
 
-it has to be a returned result. the SDK turns a thrown error into `{ content: [text], details: {} }`, keeping only `error.message`, so a typed error never reaches `tool_execution_end`. bash therefore returns its policy rejection, timeout-range and working-directory failures instead of throwing; the text the model sees does not change. read already returns its failures, with `details: undefined`.
+it has to be a returned result. the SDK turns a thrown error into `{ content: [text], details: {} }`, keeping only `error.message`, so a typed error never reaches `tool_execution_end`. bash therefore returns its policy rejection, timeout-range and working-directory failures instead of throwing; the text the model sees does not change. read already returned its failures.
+
+a returned failure differs from a throw in one more way: `withPromptPatch` gives it `structuredContent`, and a codemode script's call then resolves instead of rejecting. the helper sets `structuredContent: undefined`, which `withPromptPatch` leaves alone on an error result, so scripts still reject on a refused bash call.
 
 ### where it is read
 
-in the existing `tool_execution_end` handler, from `event.result.details.failure`, through the validator. direct calls and codemode's nested calls emit that event with the same finalized result, so nested calls need nothing extra. this is the only field of `details` the extension reads. the read is guarded (a throwing getter yields `unknown`), a cause outside the set yields `unknown`, and a malformed `policyRule` is dropped.
+in the existing `tool_execution_end` handler, from `event.result.details.failure`, through the validator. direct calls and codemode's nested calls emit that event with the same finalized result, so nested calls need nothing extra. this is the only field of `details` the extension reads. the read is guarded (a throwing getter yields `unknown`), a cause outside the set yields `unknown`, and a `policyRule` that is malformed or beside another cause is dropped. the telemetry schema's `values` only type the attributes; nothing checks them at runtime, so the validator is the only guard.
 
 ### the rule identifier
 
-`policyRule` is the rule's `id` when the rule has one matching `^[a-z0-9][a-z0-9._-]{0,47}$`, otherwise `sha256:` plus 16 hex digits of a digest over the rule's `tool`, `matches` (keys sorted, single patterns as one-element lists) and `action`. `evaluateToolPolicy` returns it with a reject verdict.
+`policyRule` is the rule's `id` when the rule has one matching `^[a-z0-9][a-z0-9._-]{0,47}$`, otherwise `sha256:` plus 16 hex digits of a digest over the rule's `tool`, `matches` (keys sorted, single patterns as one-element lists) and `action`. `evaluateToolPolicy` returns it with a reject verdict; `policyRuleIdentifier` computes it.
 
 - nothing in `tool-policy.json` has to change: the three reject rules get digests today.
 - reordering changes neither form. rewording `message` changes neither. editing a pattern changes the digest; an `id` survives it.
@@ -63,8 +65,9 @@ the entry type stays `pi.activity-span.v3`. both attributes are optional additio
 
 - a bash call rejected by a mocked policy yields `failureCause: "policy_rejected"` and the expected `policyRule`, for a rule with an `id` and for one without; the same through read.
 - the same rejection made from a codemode script yields the same two attributes on the `nested_tool` span, and that span's `toolCallId` finds its `error` in the owner's `nestedCalls`.
-- a bound test: a tool failing with a 100,000-unit message, and one returning oversized or off-set `details.failure` values, yields a span whose serialized entry stays under a fixed size (about 4 kB) and contains no 64-unit slice of the message; the failed direct span still finds its tool result by `toolCallId`.
+- a bound test: a tool failing with a 100,000-unit message, and one returning oversized or off-set `details.failure` values, yields a span whose serialized entry stays under 2,048 units (the fixture's measure about 1,650; the largest of 37,274 live tool spans was 1,772) and contains no 64-unit slice of the message; the failed direct span still finds its tool result by `toolCallId`.
 - the rule identifier: stable across reorder and `message` edits, changed by a pattern edit, and an out-of-shape `id` falls back to the digest.
+- a bash call refused inside a codemode script still rejects there.
 
 ### risks and open questions
 
